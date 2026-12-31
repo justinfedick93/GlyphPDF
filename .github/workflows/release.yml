@@ -1,0 +1,76 @@
+name: Build and release
+
+# Builds Glyph.exe on Windows and publishes it as a GitHub release whenever
+# VERSION in app.py is raised on the main branch. Installed copies of Glyph
+# find the newest release at start-up and update themselves.
+
+on:
+  push:
+    branches: [main]
+    paths: ['app.py', '*.py', 'requirements.txt', 'Logging_Plan.gfl', 'installer.iss', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(sed -n "s/^VERSION = '\(.*\)'/\1/p" app.py | head -1)
+          if [ -z "$VERSION" ]; then echo "VERSION not found in app.py"; exit 1; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release v$VERSION already exists; nothing to build."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/setup-python@v5
+        if: steps.version.outputs.exists == 'false'
+        with:
+          python-version: '3.12'
+
+      - name: Build Glyph.exe
+        if: steps.version.outputs.exists == 'false'
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name Glyph --icon glyph.ico --add-data "glyph.ico;." --add-data "glyph.png;." --add-data "config.json;." app.py
+          cp Logging_Plan.gfl dist/Logging_Plan.gfl
+
+      - name: Build the installer (Glyph_Setup.exe)
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        env:
+          GLYPH_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+            $env:Path += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+          }
+          iscc installer.iss
+          if (-not (Test-Path dist\Glyph_Setup.exe)) { throw "The installer was not produced." }
+
+      - name: Write latest.json
+        if: steps.version.outputs.exists == 'false'
+        shell: bash
+        run: python make_release.py "https://github.com/${{ github.repository }}/releases/latest/download/" "Glyph ${{ steps.version.outputs.version }}"
+
+      - name: Publish release
+        if: steps.version.outputs.exists == 'false'
+        shell: bash
+        run: |
+          gh release create "v${{ steps.version.outputs.version }}" dist/Glyph_Setup.exe dist/Glyph.exe dist/latest.json dist/Logging_Plan.gfl --title "Glyph ${{ steps.version.outputs.version }}" --notes "New computers: download and run Glyph_Setup.exe. Computers that already have Glyph update themselves at their next start." --latest
+        env:
+          GH_TOKEN: ${{ github.token }}

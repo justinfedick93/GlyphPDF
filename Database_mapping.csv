@@ -1,0 +1,50 @@
+﻿Group,Feature type,Tech is asked,Yucwmenlucwu feature class,Yucwmenlucwu values,Gorman Group feature class,Gorman Group values
+Field marks,Slope Arrow,Slope %,HARVESTPOINT,Feature=Slope; Angle={azimuth}; Feature_ID={SLOPE},HarvestPoint,PointFeature=Slope; Angle={azimuth}; Slope={SLOPE}
+Field marks,Falling Corner,FC number,HARVESTPOINT,Feature=FC; Feature_ID={FC_NUM},HarvestPoint,PointFeature=FC; FeatureID={FC_NUM}
+Field marks,Swamp,,CB_WATERPOINT,Type=Swamp,WaterPoint,PointType=Swamp
+Field marks,CMT,,HARVESTPOINT,Feature=CMT,HarvestPoint,PointFeature=CMT
+Field marks,Den,,HARVESTPOINT,Feature=Den,HarvestPoint,PointFeature=Den
+Field marks,Wildlife Tree,,HARVESTPOINT,Feature=WildlifeTree,HarvestPoint,PointFeature=WildlifeTree
+Field marks,Nest,,HARVESTPOINT,Feature=Nest,HarvestPoint,PointFeature=Nest
+Field marks,Blowdown,,HARVESTPOINT,Feature=Blowdown,HarvestPoint,PointFeature=Blowdown
+Field marks,Rock,,HARVESTPOINT,Feature=Rock,HarvestPoint,PointFeature=Rock
+Field marks,Trappers Cabin,,HARVESTPOINT,Feature=Cabin,HarvestPoint,PointFeature=Other; Comment=Trappers Cabin
+Field marks,Slide,,HARVESTPOINT,Feature=Slide,HarvestPoint,PointFeature=Slide
+Block and reserves,Block Boundary,,OPENING,SourceType=Digitize; InputDate={today}; Year={year}; Area={area_ha}; BlockStatus=Proposed,Opening,InputDate={today}; Year={year}; Area={area_ha}; BlockStatus=Proposed
+Block and reserves,Non Productive,,OPENING,SourceType=Digitize; InputDate={today}; Year={year}; Area={area_ha}; BlockStatus=NP,Strata,StockingStatus=Np
+Block and reserves,Other Reserve,,OPENING,SourceType=Digitize; InputDate={today}; Year={year}; Area={area_ha}; BlockStatus=Reserve,Opening,InputDate={today}; Year={year}; Area={area_ha}; BlockStatus=Reserve
+Block and reserves,Wildlife Tree Reserve,,OPENING,SourceType=Digitize; InputDate={today}; Year={year}; Area={area_ha}; BlockStatus=WTP,Strata,ReserveObjective=WTR
+Block and reserves,Hand Fall,,HARVESTPOLYGON,HarvestType=Handfall,HarvestPolygon,HarvestType=HandFall
+Block and reserves,Hoe Chuck,,HARVESTPOLYGON,HarvestType=Hoe Chuck,HarvestPolygon,HarvestType=Hoechuck
+Block and reserves,Sensitive Soils,,HARVESTPOLYGON,HarvestType=SensitiveSoil,HarvestPolygon,HarvestType=SensitiveSoil
+Block and reserves,Caution Area,,MANAGEMENTAREA,ZoneType=CautionArea,ManagementArea,ZoneType=CA
+Block and reserves,Machine Free Zone,,MANAGEMENTAREA,ZoneType=MFZ,ManagementArea,ZoneType=MFZ
+Block and reserves,RMZ,,MANAGEMENTAREA,ZoneType=RMZ,ManagementArea,ZoneType=RMZ
+Roads and landings,Existing Road,Road number / name,ROADS,SourceType=Digitize; Year={year}; ROAD_NO={ROAD_NO}; RoadStatus=Existing,Roads,SourceType=Digitize; Year={year}; ROADNUM={ROAD_NO}; RoadType=Existing
+Roads and landings,Existing Road - Upgrade,Road number / name,ROADS,SourceType=Digitize; Year={year}; ROAD_NO={ROAD_NO}; RoadStatus=Existing,Roads,SourceType=Digitize; Year={year}; ROADNUM={ROAD_NO}; RoadType=Existing
+Roads and landings,Proposed Permanent Road,Road number / name,ROADS,SourceType=Digitize; Year={year}; ROAD_NO={ROAD_NO}; RoadStatus=Proposed; LifeCycle=Permanent,Roads,SourceType=Digitize; Year={year}; ROADNUM={ROAD_NO}; RoadType=Proposed; LifeCycle=Permanent
+Roads and landings,Proposed Temporary Road,Road number / name,ROADS,SourceType=Digitize; Year={year}; ROAD_NO={ROAD_NO}; RoadStatus=Proposed; LifeCycle=Temporary,Roads,SourceType=Digitize; Year={year}; ROADNUM={ROAD_NO}; RoadType=Proposed; LifeCycle=Temporary
+Roads and landings,Existing Culvert,Culvert diameter (mm),ROADPOINT,RoadFeature=Culvert; FeatureStatus=Existing; C_Size={DIAM_MM},Culverts,STATUS=Existing; Diameter={DIAM_MM}
+Roads and landings,Proposed Culvert,Culvert diameter (mm),ROADPOINT,RoadFeature=Culvert; FeatureStatus=Proposed; C_Size={DIAM_MM},Culverts,STATUS=Proposed; Diameter={DIAM_MM}
+Roads and landings,Proposed Permanent Landing,Landing number,ROADPOINT,RoadFeature=Landing; FeatureStatus=Proposed; Lifecycle=Permanent; ID={LANDING_NO},Landing,LandingType=ProposedLanding; LandingCode=1; LandingNum={LANDING_NO}
+Roads and landings,Proposed Temporary Landing,Landing number,ROADPOINT,RoadFeature=Landing; FeatureStatus=Proposed; Lifecycle=Temporary; ID={LANDING_NO},Landing,LandingType=ProposedLanding; LandingCode=1; LandingNum={LANDING_NO}
+Roads and landings,Existing Landing,Landing number,ROADPOINT,RoadFeature=Landing; FeatureStatus=Existing; ID={LANDING_NO},Landing,LandingType=ExistingLanding; LandingCode=0; LandingNum={LANDING_NO}
+Roads and landings,Proposed Heli Landing,Landing number,ROADPOINT,RoadFeature=LandingH; FeatureStatus=Proposed; ID={LANDING_NO},Landing,LandingType=ProposedLanding; LandingCode=1; LandingNum={LANDING_NO}
+Roads and landings,Existing Heli Landing,Landing number,ROADPOINT,RoadFeature=LandingH; FeatureStatus=Existing; ID={LANDING_NO},Landing,LandingType=ExistingLanding; LandingCode=0; LandingNum={LANDING_NO}
+Streams,Classifiable Stream,"Stream class, Stream ID",CB_STREAM,StreamClass={STREAM_CLS}; StreamID={STREAM_ID}; Source=Digitize; Year={year},CutblockStream,StreamClass={STREAM_CLS}; StreamID={STREAM_ID}; Year={year}
+Streams,NCD,Stream ID,CB_STREAM,StreamClass=NCD; StreamID={STREAM_ID}; Source=Digitize; Year={year},CutblockStream,StreamClass=NCD; StreamID={STREAM_ID}; Year={year}
+Streams,Reach Break,,CB_WATERPOINT,Type=Break,WaterPoint,PointType=RB
+Harvest system,Skid Bridge,,HARVESTPOINT,Feature=Skid Bridge,HarvestPoint,PointFeature=SkidBridge
+Harvest system,Tail Tree,,HARVESTPOINT,Feature=Tail Tree,HarvestPoint,PointFeature=Other; Comment=Tail Tree
+Harvest system,Tower Setting,,HARVESTPOINT,Feature=Tower Setting,Landing,LandingType=TowerSet; LandingCode=2
+Harvest system,Roadside Harvest,,HARVESTLINE,Feature=Roadside,(none),
+Harvest system,Yarding Direction,,HARVESTLINE,Feature=YardingDirection,HarvestLine,LineFeature=YardingDirection
+Harvest system,Skid Direction,,HARVESTLINE,Feature=SkidDirection,HarvestLine,LineFeature=SkidDirection
+Harvest system,Deflection Line,,HARVESTLINE,Feature=DL,HarvestLine,LineFeature=DeflectionLine
+Harvest system,Existing Trail,,HARVESTTRAIL,TrailType=Skid Trail; Status=Existing; Year={year},HarvestTrail,TrailType=Existing; Year={year}
+Harvest system,Proposed Backspar Trail,,HARVESTTRAIL,TrailType=Backspar; Status=Proposed; Year={year},HarvestTrail,TrailType=Backspar; Year={year}
+Harvest system,Proposed Skid Trail,,HARVESTTRAIL,TrailType=Skid Trail; Status=Proposed; Year={year},HarvestTrail,TrailType=Skid; Year={year}
+Harvest system,Proposed Yarding Trail,,HARVESTTRAIL,TrailType=Yarding Trail; Status=Proposed; Year={year},HarvestTrail,TrailType=Yarding; Year={year}
+Harvest system,Embankment,,CB_TERRAIN,TerrainType=Embankment,CutblockTerrain,TerrainType=Embankment
+Harvest system,Gully,,CB_TERRAIN,TerrainType=Gully,CutblockTerrain,TerrainType=Gully
+Harvest system,Ridge,,CB_TERRAIN,TerrainType=Ridge,CutblockTerrain,TerrainType=Ridge

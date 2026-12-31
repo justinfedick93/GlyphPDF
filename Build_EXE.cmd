@@ -24,8 +24,7 @@ if errorlevel 1 goto :fail
 echo.
 copy /y "Logging_Plan.gfl" "dist\Logging_Plan.gfl" >nul
 echo SUCCESS: %CD%\dist\Glyph.exe
-echo Send that one file to your tech. Nothing else needs installing.
-echo To publish it as an update, run Make_Release.cmd next.
+echo To build the installer and publish an update, run Make_Release.cmd next.
 pause
 exit /b 0
 :fail

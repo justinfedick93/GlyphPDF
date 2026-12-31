@@ -1,6 +1,6 @@
 ; Inno Setup script for Glyph. Builds dist\Glyph_Setup.exe from dist\Glyph.exe.
-; Installs for the current user only (no administrator password) into the same
-; folder Glyph's own updater uses, so installed copies can keep updating themselves.
+; Installs into Program Files for everyone on the computer, so it needs administrator
+; approval. Glyph runs this same installer silently (with /RELAUNCH=1) to update itself.
 
 #define AppVersion GetEnv("GLYPH_VERSION")
 #if AppVersion == ""
@@ -12,10 +12,12 @@ AppId={{B6B0E7B2-6F0C-4E7B-9C1B-7A1D4C3E5F21}
 AppName=Glyph
 AppVersion={#AppVersion}
 AppPublisher=ATLAS Projects
-DefaultDirName={localappdata}\Programs\Glyph
+DefaultDirName={autopf}\Glyph
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 DisableDirPage=yes
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 OutputDir=dist
 OutputBaseFilename=Glyph_Setup
 SetupIconFile=glyph.ico
@@ -25,6 +27,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"
@@ -33,17 +36,48 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"
 Source: "dist\Glyph.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Glyph"; Filename: "{app}\Glyph.exe"
-Name: "{userdesktop}\Glyph"; Filename: "{app}\Glyph.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Glyph"; Filename: "{app}\Glyph.exe"
+Name: "{autodesktop}\Glyph"; Filename: "{app}\Glyph.exe"; Tasks: desktopicon
 
 [Registry]
-; "Open with Glyph" on PDFs for this user. The default PDF program is not changed.
-Root: HKCU; Subkey: "Software\Classes\Applications\Glyph.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Glyph.exe"" ""%1"""; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\Glyph"; ValueType: string; ValueName: ""; ValueData: "Open with Glyph"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\Glyph\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Glyph.exe"" ""%1"""
+; "Open with Glyph" on PDFs. The default PDF program is not changed.
+Root: HKA; Subkey: "Software\Classes\Applications\Glyph.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Glyph.exe"" ""%1"""; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\Glyph"; ValueType: string; ValueName: ""; ValueData: "Open with Glyph"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\Glyph\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Glyph.exe"" ""%1"""
 
 [Run]
-Filename: "{app}\Glyph.exe"; Description: "Start Glyph"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Glyph.exe"; Description: "Start Glyph"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; after an update: start Glyph again as the normal user, not as administrator
+Filename: "{app}\Glyph.exe"; Flags: nowait runasoriginaluser; Check: WantRelaunch
 
-[UninstallDelete]
-Type: files; Name: "{app}\Glyph.previous.exe"
+[Code]
+function WantRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+{ Glyph starts this installer as it closes. Windows can hold Glyph.exe for a few
+  seconds after that, so wait until it can be written (20 seconds at most). }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Exe: String;
+  Tries: Integer;
+  Stream: TFileStream;
+  Released: Boolean;
+begin
+  Result := '';
+  Exe := ExpandConstant('{app}\Glyph.exe');
+  Released := not FileExists(Exe);
+  Tries := 0;
+  while (not Released) and (Tries < 40) do
+  begin
+    try
+      Stream := TFileStream.Create(Exe, fmOpenReadWrite);
+      Stream.Free;
+      Released := True;
+    except
+      Sleep(500);
+      Tries := Tries + 1;
+    end;
+  end;
+end;

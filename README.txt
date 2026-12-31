@@ -3,7 +3,7 @@ ATLAS Projects / Justin Fedick
 
 BUILD
 Double-click Build_EXE.cmd on Windows with Python 3 installed.
-The result is one file, dist\Glyph.exe. Send that to the tech.
+The result is dist\Glyph.exe. Techs get the installer, Glyph_Setup.exe (see below).
 Install_Shell_Integration.cmd adds "Open with Glyph" to the right-click menu
 for PDFs (it does not change the default PDF program).
 
@@ -127,29 +127,31 @@ needs. They load it with Feature list > Load list from file (replace or add).
 
 INSTALLING AND UPDATES
 Installing: give a new tech Glyph_Setup.exe from the newest GitHub release. It
-is a normal installer wizard that installs for that user only (no
-administrator password), adds Start Menu and optional Desktop shortcuts and
-"Open with Glyph" for PDFs, and shows up in "Add or remove programs".
-Uninstalling never touches the shape library in Documents.
-A bare Glyph.exe also works: on first run it offers to install itself to the
-same place (Help > Install on this computer does it later).
+is a normal installer wizard that installs into C:\Program Files\Glyph for
+everyone on the computer, so Windows asks for administrator approval. It adds
+Start Menu and optional Desktop shortcuts and "Open with Glyph" for PDFs, and
+shows up in "Add or remove programs". Uninstalling never touches the shape
+library in Documents.
 
 Updates come from the GitHub repository's Releases. config.json points at
    https://github.com/justinfedick93/GlyphPDF/releases/latest/download/latest.json
 Each installed copy checks that address when it starts, offers a newer
-version, downloads it, refuses it unless its sha256 matches, and swaps it in
-when Glyph closes (the old program is kept as Glyph.previous.exe).
+version, downloads its installer and refuses it unless its sha256 matches. When
+Glyph closes the installer runs: Windows asks for administrator approval, the
+program is replaced and Glyph opens again. If approval is refused, the current
+version stays (it has to be started again by hand) and the update is offered
+again next time.
 
 To release a new version:
 1. Change VERSION near the top of app.py to a higher number and commit it to
    the main branch (this can be done in GitHub's web editor).
 2. GitHub builds Glyph.exe and the installer on a Windows machine and publishes
-   a release with Glyph_Setup.exe, Glyph.exe, latest.json and Logging_Plan.gfl
+   a release with Glyph_Setup.exe, latest.json and Logging_Plan.gfl
    (.github/workflows/release.yml). Nothing is built if a release for that
    version already exists.
 3. Every installed copy offers it at its next start.
-To build and publish by hand instead: Build_EXE.cmd, then Make_Release.cmd,
-then attach dist\Glyph.exe and dist\latest.json to a new GitHub release.
+To build and publish by hand instead: install Inno Setup, run Build_EXE.cmd,
+then Make_Release.cmd, then attach dist\Glyph_Setup.exe and dist\latest.json to a new GitHub release.
 
 A new feature list alone can be pushed the same way: raise "revision" in
 Logging_Plan.gfl and release; each copy offers it and keeps existing markups.
@@ -169,6 +171,6 @@ profiles_data.py  built-in list + database mappings
 
 TESTED
 On Linux against TFL55_22-SW-01_LoggingPlanMap.pdf and both geodatabases.
-Not run here: the Windows EXE build, installing and the self-update swap on
+Not run here: the Windows EXE build, installing and updating on
 Windows, the GitHub build workflow, loading the export into ArcGIS, and the
 Open-with shell integration.

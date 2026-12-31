@@ -1,12 +1,15 @@
 name: Build and release
 
-# Builds Glyph.exe on Windows and publishes it as a GitHub release whenever
-# VERSION in app.py is raised on the main branch. Installed copies of Glyph
-# find the newest release at start-up and update themselves.
+# Builds Glyph and its installer on Windows, then tests installing and updating.
+# On main it also publishes a GitHub release whenever VERSION in app.py is raised;
+# installed copies find the newest release at start-up. Pull requests only build
+# and test; nothing is published.
 
 on:
   push:
     branches: [main]
+    paths: ['app.py', '*.py', 'requirements.txt', 'Logging_Plan.gfl', 'installer.iss', '.github/workflows/release.yml']
+  pull_request:
     paths: ['app.py', '*.py', 'requirements.txt', 'Logging_Plan.gfl', 'installer.iss', '.github/workflows/release.yml']
   workflow_dispatch:
 
@@ -55,12 +58,37 @@ jobs:
         env:
           GLYPH_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
-            choco install innosetup -y --no-progress
-            $env:Path += ";${env:ProgramFiles(x86)}\Inno Setup 6"
-          }
-          iscc installer.iss
+          function Find-Iscc { Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe","$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -Last 1 }
+          if (-not (Find-Iscc)) { choco install innosetup -y --no-progress }
+          & (Find-Iscc).FullName installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed." }
           if (-not (Test-Path dist\Glyph_Setup.exe)) { throw "The installer was not produced." }
+
+      - name: Test installing, then updating while Glyph is open
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          function Run-Setup($options) {
+            $p = Start-Process dist\Glyph_Setup.exe -ArgumentList $options -PassThru
+            $null = $p.Handle
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { throw "The installer returned $($p.ExitCode)." }
+          }
+          $exe = "$env:ProgramFiles\Glyph\Glyph.exe"
+          Run-Setup '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+          if (-not (Test-Path $exe)) { throw "Glyph was not installed in Program Files." }
+          Start-Process $exe
+          Start-Sleep 20
+          $before = @(Get-Process Glyph -ErrorAction SilentlyContinue).Id
+          if (-not $before) { throw "The installed Glyph did not stay open." }
+          Run-Setup '/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/RELAUNCH=1'
+          Start-Sleep 20
+          $after = @(Get-Process Glyph -ErrorAction SilentlyContinue).Id
+          if (-not $after) { throw "Glyph did not start again after the update." }
+          if ($after | Where-Object { $before -contains $_ }) { throw "The old Glyph was still running after the update." }
+          Get-Process Glyph | Stop-Process -Force
+          Write-Host "Installed, updated and restarted from $exe"
 
       - name: Write latest.json
         if: steps.version.outputs.exists == 'false'
@@ -68,9 +96,9 @@ jobs:
         run: python make_release.py "https://github.com/${{ github.repository }}/releases/latest/download/" "Glyph ${{ steps.version.outputs.version }}"
 
       - name: Publish release
-        if: steps.version.outputs.exists == 'false'
+        if: steps.version.outputs.exists == 'false' && github.event_name != 'pull_request'
         shell: bash
         run: |
-          gh release create "v${{ steps.version.outputs.version }}" dist/Glyph_Setup.exe dist/Glyph.exe dist/latest.json dist/Logging_Plan.gfl --title "Glyph ${{ steps.version.outputs.version }}" --notes "New computers: download and run Glyph_Setup.exe. Computers that already have Glyph update themselves at their next start." --latest
+          gh release create "v${{ steps.version.outputs.version }}" dist/Glyph_Setup.exe dist/latest.json dist/Logging_Plan.gfl --title "Glyph ${{ steps.version.outputs.version }}" --notes "New computers: download and run Glyph_Setup.exe. Computers that already have Glyph offer the update at their next start." --latest
         env:
           GH_TOKEN: ${{ github.token }}

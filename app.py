@@ -29,7 +29,7 @@ import symbols
 import updater
 
 APP = 'Glyph'
-VERSION = '1.8.4'
+VERSION = '1.8.5'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -1271,7 +1271,6 @@ class Glyph:
         root.after(200, self.load_arg)
         if self.settings.get('check_updates', True):
             root.after(2500, lambda: self.check_updates(silent=True))
-        root.after(900, self.offer_install)
         if self.lib_note:
             root.after(600, lambda: messagebox.showwarning(APP, self.lib_note, parent=self.root))
 
@@ -1378,7 +1377,6 @@ class Glyph:
         m = tk.Menu(menu, tearoff=0)
         m.add_command(label='How to use', accelerator='F1', command=self.show_help)
         m.add_command(label='Check for updates', command=lambda: self.check_updates(silent=False))
-        m.add_command(label='Install on this computer…', command=lambda: self.install(ask=False))
         m.add_command(label='About', command=self.show_about)
         menu.add_cascade(label='Help', menu=m)
         root.config(menu=menu)
@@ -1863,9 +1861,10 @@ class Glyph:
             self.doc.close()
         if self.pending_update:
             try:
-                updater.install_on_exit(self.pending_update)
-            except Exception:
-                pass
+                updater.run_installer(*self.pending_update)
+            except Exception as exc:
+                messagebox.showwarning(APP, 'The update could not be started. Glyph will offer it again next time.'
+                                       '\n\n%s' % exc, parent=self.root)
         self.root.destroy()
 
     def load_arg(self):
@@ -2725,48 +2724,6 @@ class Glyph:
             self.reveal(path)
 
     # ------------------------------------------------------------- updates
-    def offer_install(self):
-        """First run of a downloaded copy: offer to install it properly, once."""
-        if not updater.can_self_update() or updater.is_installed_copy() or self.settings.get('install_declined'):
-            return
-        self.install(ask=True)
-
-    def install(self, ask):
-        if not updater.can_self_update():
-            messagebox.showinfo(APP, 'Installing is available in the packaged Windows program (Glyph.exe).', parent=self.root)
-            return
-        if updater.is_installed_copy():
-            try:
-                updater.install_for_user()      # repair the shortcuts
-                messagebox.showinfo(APP, 'Glyph is installed here:\n\n%s\n\nIts shortcuts were refreshed.'
-                                    % updater.installed_exe(), parent=self.root)
-            except Exception as exc:
-                messagebox.showwarning(APP, 'Could not refresh the shortcuts.\n\n%s' % exc, parent=self.root)
-            return
-        if ask and not messagebox.askyesno(
-                APP, 'Install Glyph on this computer?\n\nIt is copied to your own Programs folder (no administrator '
-                'password needed) with Start Menu and Desktop shortcuts, and from then on it keeps itself up to '
-                'date.\n\nChoose No to just run it from where it is.', parent=self.root):
-            self.settings['install_declined'] = True
-            self.write_settings()
-            return
-        try:
-            target = updater.install_for_user()
-        except Exception as exc:
-            messagebox.showwarning(APP, 'Glyph could not be installed.\n\n%s' % exc, parent=self.root)
-            return
-        messagebox.showinfo(APP, 'Glyph is installed. It will now reopen from:\n\n%s\n\nYou can delete the copy you '
-                            'downloaded.' % target, parent=self.root)
-        self.save()
-        self.settings['library'] = self.lib.path
-        self.write_settings()
-        try:
-            updater.launch(target)
-        except OSError as exc:
-            messagebox.showwarning(APP, 'Installed, but it could not be started automatically.\n\n%s' % exc, parent=self.root)
-            return
-        self.root.destroy()
-
     def update_url(self):
         url = (self.settings.get('update_url') or '').strip()
         if not url:
@@ -2909,8 +2866,9 @@ class Glyph:
             messagebox.showinfo(APP, 'The update was downloaded and verified:\n\n%s\n\nThis copy is not a packaged '
                                 'Windows program, so replace it by hand.' % path, parent=self.root)
             return
-        self.pending_update = path
-        if messagebox.askyesno(APP, 'Glyph %s is ready. It is installed when Glyph closes.\n\nClose and restart now?'
+        self.pending_update = (path, manifest.get('sha256'))
+        if messagebox.askyesno(APP, 'Glyph %s is ready. It is installed when Glyph closes, and Windows will ask for '
+                               'administrator approval.\n\nClose and update now?'
                                % manifest['version'], parent=self.root):
             self.close_app()
 

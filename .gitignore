@@ -6,3 +6,7 @@ __pycache__/
 *.spec
 *.glyphlib
 version_info.txt
+# office feature lists hold client database structure: never publish them
+*.gfl
+*.gdb/
+*.gdb.zip

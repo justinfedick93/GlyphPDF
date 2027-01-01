@@ -24,7 +24,6 @@ if errorlevel 1 goto :fail
 "%VENV%" -m PyInstaller --noconfirm --clean --onefile --windowed --name GlyphPDF --icon "glyph.ico" --version-file "version_info.txt" --add-data "glyph.ico;." --add-data "glyph.png;." --add-data "config.json;." app.py
 if errorlevel 1 goto :fail
 echo.
-copy /y "Logging_Plan.gfl" "dist\Logging_Plan.gfl" >nul
 echo SUCCESS: %CD%\dist\GlyphPDF.exe
 echo To build the installer and publish an update, run Make_Release.cmd next.
 pause

@@ -5,7 +5,8 @@ ATLAS Projects / Justin Fedick.
 
 - Opens any PDF; marks up georeferenced logging plan maps with legend symbology.
 - Keeps every markup in a shape library by ground position, so it shows on every map that overlaps it.
-- Imports shapefiles and KML/KMZ; exports GeoPackage, shapefiles and KMZ matched to the office geodatabases.
+- Imports shapefiles and KML/KMZ; exports GeoPackage, shapefiles and KMZ matched to your own geodatabase.
+- Builds its feature list from your own geodatabase, GeoPackage or a spreadsheet template.
 - Installs into Program Files and offers updates from this repository's releases.
 
 ## Download

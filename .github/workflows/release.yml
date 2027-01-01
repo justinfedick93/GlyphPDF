@@ -8,9 +8,9 @@ name: Build and release
 on:
   push:
     branches: [main]
-    paths: ['app.py', '*.py', 'requirements.txt', 'Logging_Plan.gfl', 'installer.iss', '.github/workflows/release.yml']
+    paths: ['app.py', '*.py', 'requirements.txt', 'installer.iss', '.github/workflows/release.yml']
   pull_request:
-    paths: ['app.py', '*.py', 'requirements.txt', 'Logging_Plan.gfl', 'installer.iss', '.github/workflows/release.yml']
+    paths: ['app.py', '*.py', 'requirements.txt', 'installer.iss', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
@@ -51,7 +51,6 @@ jobs:
           python -m pip install -r requirements.txt
           python make_version.py
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name GlyphPDF --icon glyph.ico --version-file version_info.txt --add-data "glyph.ico;." --add-data "glyph.png;." --add-data "config.json;." app.py
-          cp Logging_Plan.gfl dist/Logging_Plan.gfl
 
       - name: Build the installer (GlyphPDF_Setup.exe)
         if: steps.version.outputs.exists == 'false'
@@ -140,6 +139,6 @@ jobs:
         if: steps.version.outputs.exists == 'false' && github.event_name != 'pull_request'
         shell: bash
         run: |
-          gh release create "v${{ steps.version.outputs.version }}" dist/GlyphPDF_Setup.exe dist/latest.json dist/Logging_Plan.gfl --title "GlyphPDF ${{ steps.version.outputs.version }}" --notes "New computers: download and run GlyphPDF_Setup.exe. Computers that already have GlyphPDF offer the update at their next start." --latest
+          gh release create "v${{ steps.version.outputs.version }}" dist/GlyphPDF_Setup.exe dist/latest.json --title "GlyphPDF ${{ steps.version.outputs.version }}" --notes "New computers: download and run GlyphPDF_Setup.exe. Computers that already have GlyphPDF offer the update at their next start." --latest
         env:
           GH_TOKEN: ${{ github.token }}

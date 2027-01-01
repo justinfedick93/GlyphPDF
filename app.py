@@ -25,12 +25,14 @@ import geo
 import icons
 import interchange
 import library
+import listbuild
 import schema as sch
+import sourcedb
 import symbols
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.8.9'
+VERSION = '1.9.0'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -314,9 +316,17 @@ class FeatureListEditor(Dialog):
         self.label(top, 'List name').pack(side='left', padx=(0, 8))
         self.list_name = tk.StringVar(value=self.schema['name'])
         self.entry(top, self.list_name, 30).pack(side='left', ipady=3)
-        make_button(top, 'Reset to built-in list', self.reset).pack(side='right')
-        make_button(top, 'Save list to file…', self.export_file).pack(side='right', padx=6)
-        make_button(top, 'Load list from file…', self.import_file).pack(side='right')
+        self.menu_button(top, 'Save list', (
+            ('Feature list for a tech (.gfl)…', self.export_file),
+            ('Spreadsheet to edit in Excel (.csv)…', self.export_sheet))).pack(side='right')
+        self.menu_button(top, 'Build or load a list', (
+            ('From a file geodatabase (.gdb folder)…', lambda: self.from_database(True)),
+            ('From a GeoPackage or zipped geodatabase…', lambda: self.from_database(False)),
+            ('From a filled-in spreadsheet (.csv)…', self.import_sheet),
+            ('From a feature list file (.gfl)…', self.import_file), None,
+            ('Save a blank spreadsheet template…', lambda: self.export_sheet(blank=True)), None,
+            ('Start with an empty list', self.start_empty),
+            ('Built-in logging plan list', self.reset))).pack(side='right', padx=6)
 
         left = tk.Frame(b, bg=BG)
         left.grid(row=1, column=0, sticky='ns')
@@ -452,6 +462,107 @@ class FeatureListEditor(Dialog):
                     self.v_text, self.v_group):
             var.trace_add('write', lambda *a: self.store())
         self.refresh_list(0)
+
+    # ----- building and loading
+    def menu_button(self, parent, text, items):
+        b = make_button(parent, text + '  ▾', lambda: None)
+
+        def show():
+            m = tk.Menu(self, tearoff=0)
+            for item in items:
+                if item is None:
+                    m.add_separator()
+                else:
+                    m.add_command(label=item[0], command=item[1])
+            m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+        b.config(command=show)
+        return b
+
+    def take(self, new, what, note=''):
+        """Replace the current list with `new` or add to it, then reopen the editor on the result."""
+        ans = True
+        if self.layers():
+            ans = messagebox.askyesnocancel(
+                'Feature list', '%s has %d feature types in %d group(s).\n\n'
+                'Yes  =  replace the current list with it\nNo   =  add to the current list (types with the same '
+                'name are linked, not doubled)' % (what, len(new['layers']), len(sch.groups(new))), parent=self)
+            if ans is None:
+                return
+        current = self.cleaned()
+        if ans:
+            result, moved = sch.merge_keep_used(new, current, {k for k, v in self.used.items() if v})
+            result = sch.normalise(result)
+            kept = len(result['layers']) - len(new['layers'])
+            note = (note + '\n' if note else '') + 'The list now has %d feature types.' % len(result['layers'])
+            if kept:
+                note += ' %d from the old list stayed because markups use them.' % kept
+        else:
+            result, added, linked = listbuild.combine(current, new)
+            moved = {}
+            note = (note + '\n' if note else '') + 'Added %d feature types; %d were already in the list.' % (added, linked)
+        self.reopen(result, moved, note + ' Nothing changes until you choose "Use this list".')
+
+    def reopen(self, schema, moved, note):
+        """The window is laid out for the databases of its list, so a new list gets a new window."""
+        ids = {k: moved.get(v, v) for k, v in (self.id_map or {}).items()}
+        ids.update({k: v for k, v in moved.items() if k not in ids})
+        self.result = ('reopen', schema, ids, note)
+        self.destroy()
+
+    def from_database(self, folder):
+        if folder:
+            path = filedialog.askdirectory(parent=self, initialdir=self.start_dir, mustexist=True,
+                                           title='Choose the .gdb folder')
+        else:
+            path = filedialog.askopenfilename(parent=self, initialdir=self.start_dir, filetypes=[
+                ('GeoPackage or zipped geodatabase', '*.gpkg *.zip'), ('All files', '*.*')])
+        if not path:
+            return
+        try:
+            source = sourcedb.open_source(os.path.normpath(path))
+        except (OSError, ValueError) as exc:
+            messagebox.showerror('Feature list', '%s\n\n%s' % (os.path.basename(path), exc), parent=self)
+            return
+        try:
+            new = SourceDialog(self, source).run()
+        finally:
+            source.close()
+        if new:
+            self.take(new, new['name'])
+
+    def import_sheet(self):
+        path = filedialog.askopenfilename(parent=self, initialdir=self.start_dir,
+                                          filetypes=[('Spreadsheet (CSV)', '*.csv'), ('All files', '*.*')])
+        if not path:
+            return
+        try:
+            new, notes = listbuild.read_template(path, self.cleaned())
+        except (OSError, ValueError) as exc:
+            messagebox.showerror('Feature list', '%s\n\n%s' % (os.path.basename(path), exc), parent=self)
+            return
+        self.take(new, os.path.basename(path), '\n'.join(notes[:4]))
+
+    def export_sheet(self, blank=False):
+        name = 'Feature list template' if blank else sch.clean_file_name(self.list_name.get() or 'Feature_list')
+        path = filedialog.asksaveasfilename(parent=self, initialdir=self.start_dir, defaultextension='.csv',
+                                            initialfile=name + '.csv', filetypes=[('Spreadsheet (CSV)', '*.csv')])
+        if not path:
+            return
+        try:
+            listbuild.write_template(path, None if blank else self.cleaned())
+        except OSError as exc:
+            messagebox.showerror('Feature list', 'Could not write that file. Is it open in Excel?\n\n%s' % exc, parent=self)
+            return
+        self.err.config(text='Saved %s. Edit it in Excel, keep it as CSV, then use Build or load a list › '
+                             'From a filled-in spreadsheet.' % os.path.basename(path))
+
+    def start_empty(self):
+        new = sch.normalise({'format': sch.FORMAT, 'version': 4, 'name': 'Feature list', 'layers': [],
+                             'project_fields': copy.deepcopy(sch.PLAIN_PROJECT)})
+        if messagebox.askyesno('Feature list', 'Clear this list and start from nothing?\n\nTypes that already have '
+                               'markups are kept.', parent=self):
+            result, moved = sch.merge_keep_used(new, self.cleaned(), {k for k, v in self.used.items() if v})
+            self.reopen(sch.normalise(result), moved, 'Use Add to make the first feature type.')
 
     # ----- list handling
     def layers(self):
@@ -600,7 +711,7 @@ class FeatureListEditor(Dialog):
             if err:
                 problems.append(err)
             elif target:
-                targets[d['name']] = target
+                targets[d['name']] = sch.keep_codes(target, (lyr.get('targets') or {}).get(d['name']))
         if problems:
             self.err.config(text='%s: %s' % (lyr['name'], ' '.join(problems)))
             return False
@@ -726,20 +837,7 @@ class FeatureListEditor(Dialog):
         except Exception as exc:
             messagebox.showerror('Feature list', 'Could not read that file.\n\n%s' % exc, parent=self)
             return
-        ans = messagebox.askyesnocancel(
-            'Feature list', '"%s" has %d feature types in %d group(s).\n\n'
-            'Yes  =  replace the current list with it\nNo   =  add its feature types to the current list'
-            % (new['name'], len(new['layers']), len(sch.groups(new))), parent=self)
-        if ans is None:
-            return
-        if ans:
-            used_ids = {k for k, v in self.used.items() if v}
-            self.schema, self.id_map = sch.merge_keep_used(new, self.cleaned(), used_ids)
-        else:
-            self.schema, added = sch.add_missing(self.cleaned(), new)
-            self.err.config(text='Added %d feature type(s) from %s.' % (added, os.path.basename(path)))
-        self.list_name.set(self.schema['name'])
-        self.refresh_list(0)
+        self.take(new, '"%s"' % new['name'])
 
     def export_file(self):
         data = self.cleaned()
@@ -763,12 +861,10 @@ class FeatureListEditor(Dialog):
                                  % (os.path.basename(path), len(data['layers'])))
 
     def reset(self):
-        if not messagebox.askyesno('Feature list', 'Replace this list with the built-in logging plan list (with its database mappings)?', parent=self):
-            return
-        used_ids = {k for k, v in self.used.items() if v}
-        self.schema, self.id_map = sch.merge_keep_used(sch.default_schema(), self.schema, used_ids)
-        self.list_name.set(self.schema['name'])
-        self.refresh_list(0)
+        if messagebox.askyesno('Feature list', 'Replace this list with the built-in logging plan list?\n\nIt has no '
+                               'database attached. Types that already have markups are kept.', parent=self):
+            result, moved = sch.merge_keep_used(sch.default_schema(), self.cleaned(), {k for k, v in self.used.items() if v})
+            self.reopen(sch.normalise(result), moved, 'This is the built-in list.')
 
     id_map = None
 
@@ -781,6 +877,171 @@ class FeatureListEditor(Dialog):
             self.err.config(text='\n'.join(problems))
             return
         self.result = (data, self.id_map or {})
+        self.destroy()
+
+
+class SourceDialog(Dialog):
+    """Choose what becomes a feature type from an office database. Returns a feature list."""
+
+    def __init__(self, parent, source):
+        super().__init__(parent, 'Feature types from ' + source.name)
+        self.source = source
+        self.picks = {c: listbuild.suggest(source, c) for c in source.classes}
+        self.current, self.loading = None, False
+        self.images = {on: ImageTk.PhotoImage(icons.checkbox(on, 16)) for on in (True, False)}
+        b = self.body
+        top = tk.Frame(b, bg=BG)
+        top.grid(row=0, column=0, columnspan=3, sticky='we', pady=(0, 10))
+        guess = listbuild.block_fields(source)
+        self.block = tk.StringVar(value=guess[0] if guess else '(none)')
+        self.label(top, 'Block name goes in field').pack(side='left', padx=(0, 8))
+        ttk.Combobox(top, textvariable=self.block, state='readonly', width=24, font=(FONT, 10),
+                     values=['(none)'] + listbuild.text_fields(source)).pack(side='left')
+        self.slopes = tk.BooleanVar(value=True)
+        tk.Checkbutton(top, text='Draw points called "Slope" as slope arrows', variable=self.slopes, bg=BG, fg=TEXT,
+                       selectcolor='#ffffff', activebackground=BG, font=(FONT, 10)).pack(side='left', padx=(24, 0))
+        make_button(top, 'Only what the data uses', self.only_used).pack(side='right')
+
+        def tree(col, title, width, height=20):
+            box = tk.Frame(b, bg=BG)
+            box.grid(row=1, column=col, sticky='ns', padx=(0, 14 if col < 2 else 0))
+            head = self.label(box, title, fg=TEXT, font=semi(10))
+            head.pack(anchor='w', pady=(0, 4))
+            extra = tk.Frame(box, bg=BG)
+            extra.pack(fill='x')
+            hold = tk.Frame(box, bg=BG)
+            hold.pack(fill='both', expand=True)
+            t = ttk.Treeview(hold, columns=('n',), show='tree', height=height, selectmode='browse', style='Contents.Treeview')
+            t.column('#0', width=width)
+            t.column('n', width=56, anchor='e')
+            sb = ttk.Scrollbar(hold, orient='vertical', command=t.yview)
+            t.config(yscrollcommand=sb.set)
+            t.pack(side='left', fill='y')
+            sb.pack(side='left', fill='y')
+            return t, head, extra
+        self.classes, _, _ = tree(0, 'Feature classes', 230)
+        self.values, self.values_head, extra = tree(1, 'Feature types', 270, 18)
+        self.label(extra, 'One type per value of').pack(side='left', padx=(0, 6), pady=(0, 6))
+        self.field = tk.StringVar()
+        self.field_box = ttk.Combobox(extra, textvariable=self.field, state='readonly', width=22, font=(FONT, 10))
+        self.field_box.pack(side='left', pady=(0, 6))
+        self.field_box.bind('<<ComboboxSelected>>', lambda e: self.on_field())
+        self.asks, _, _ = tree(2, 'Tech fills in', 220)
+        row = tk.Frame(b, bg=BG)
+        row.grid(row=2, column=1, sticky='w', pady=(6, 0))
+        for text, on in (('All', True), ('None', False)):
+            make_button(row, text, lambda on=on: self.all_values(on), padx=9, pady=4).pack(side='left', padx=(0, 4))
+        self.note = self.label(b, '', fg=MUTED, font=(FONT, 9))
+        self.note.grid(row=3, column=0, columnspan=3, sticky='w', pady=(10, 0))
+        self.classes.bind('<Button-1>', self.click_class)
+        self.values.bind('<Button-1>', lambda e: self.click(e, self.values, 'values'))
+        self.asks.bind('<Button-1>', lambda e: self.click(e, self.asks, 'ask'))
+        self.classes.bind('<<TreeviewSelect>>', lambda e: self.show_class())
+        for name, cls in source.classes.items():
+            self.classes.insert('', 'end', iid=name, text=' %s  %s' % (GEOM_ICON[cls['geometry']], name))
+        first = next((c for c in source.classes if self.picks[c]['use']), next(iter(source.classes)))
+        self.classes.selection_set(first)
+        self.show_class(first)
+        self.refresh()
+        self.ok_cancel('Build the list')
+
+    WHOLE = '(the whole class is one type)'
+
+    def count(self, name):
+        pick = self.picks[name]
+        return 0 if not pick['use'] else len(pick['values']) if pick['field'] else 1
+
+    def refresh(self):
+        total = 0
+        for name in self.source.classes:
+            n = self.count(name)
+            total += n
+            self.classes.item(name, image=self.images[bool(n)], values=(n or '',))
+        self.note.config(text='%d feature types. Numbers beside a value show how often your data uses it. '
+                              'The database is only read, never changed.' % total)
+        return total
+
+    def show_class(self, name=None):
+        name = name or next(iter(self.classes.selection()), None)
+        if not name:
+            return
+        self.current = name
+        pick, cls = self.picks[name], self.source.classes[name]
+        likely = [f for _, f in listbuild.type_fields(self.source, name)]
+        rest = [f['name'] for f in cls['fields'] if f['name'] not in likely and f['type'] in ('text', 'int')]
+        self.field_box.config(values=[self.WHOLE] + likely + rest)
+        self.field.set(pick['field'] or self.WHOLE)
+        self.show_values()
+        self.asks.delete(*self.asks.get_children())
+        for f in cls['fields']:
+            if f['name'] != pick['field']:
+                self.asks.insert('', 'end', iid=f['name'], text='  ' + f['name'], image=self.images[f['name'] in pick['ask']])
+
+    def show_values(self):
+        pick = self.picks[self.current]
+        self.values.delete(*self.values.get_children())
+        self.rows = listbuild.values_of(self.source, self.current, pick['field']) if pick['field'] else []
+        for i, (code, label, n) in enumerate(self.rows):
+            text = label if label.strip() == code.strip() else '%s  (%s)' % (label, code.strip())
+            self.values.insert('', 'end', iid=str(i), text='  ' + text, values=(n or '',),
+                               image=self.images[pick['use'] and code in pick['values']])
+
+    def on_field(self):
+        pick = self.picks[self.current]
+        pick['field'] = '' if self.field.get() == self.WHOLE else self.field.get()
+        pick['values'] = {v[0] for v in listbuild.values_of(self.source, self.current, pick['field'])[:60]} if pick['field'] else set()
+        pick['ask'].discard(pick['field'])
+        pick['use'] = True
+        self.show_class(self.current)
+        self.refresh()
+
+    def click_class(self, e):
+        name = self.classes.identify_row(e.y)
+        if name and 'image' in str(self.classes.identify_element(e.x, e.y)):
+            pick = self.picks[name]
+            pick['use'] = not self.count(name)
+            if pick['use'] and pick['field'] and not pick['values']:
+                pick['values'] = {v[0] for v in listbuild.values_of(self.source, name, pick['field'])}
+            self.classes.selection_set(name)
+            self.show_class(name)
+            self.refresh()
+            return 'break'
+
+    def click(self, e, tree, key):
+        iid = tree.identify_row(e.y)
+        if not iid:
+            return
+        pick = self.picks[self.current]
+        value = self.rows[int(iid)][0] if key == 'values' else iid
+        if key == 'values' and not pick['use']:
+            pick['use'], pick['values'] = True, set()
+        pick[key] ^= {value}
+        tree.item(iid, image=self.images[value in pick[key]])
+        self.refresh()
+        return 'break'
+
+    def all_values(self, on):
+        pick = self.picks[self.current]
+        pick['use'] = on
+        pick['values'] = {r[0] for r in self.rows} if on else set()
+        self.show_values()
+        self.refresh()
+
+    def only_used(self):
+        """Keep the values that appear in the data, and drop classes with nothing in them."""
+        for name, pick in self.picks.items():
+            if pick['field']:
+                pick['values'] = {c for c, _, n in listbuild.values_of(self.source, name, pick['field']) if n}
+                pick['use'] = bool(pick['values'])
+        self.show_class(self.current)
+        self.refresh()
+
+    def ok(self):
+        if not self.refresh():
+            self.note.config(text='Tick at least one feature class.')
+            return
+        block = '' if self.block.get() == '(none)' else self.block.get()
+        self.result = listbuild.build(self.source, self.picks, block, self.slopes.get())
         self.destroy()
 
 
@@ -3136,9 +3397,21 @@ class Glyph:
     def edit_feature_list(self):
         self.finish_draft()
         self.flush_view()
-        result = FeatureListEditor(self.root, self.schema, self.lib.counts_by_layer(), self.start_dir()).run()
-        if not result:
-            return
+        schema, used, ids, note = self.schema, self.lib.counts_by_layer(), {}, ''
+        while True:
+            editor = FeatureListEditor(self.root, schema, used, self.start_dir())
+            editor.id_map = ids
+            editor.err.config(text=note, fg='#3b424a' if note else '#b3261e')
+            result = editor.run()
+            if not result:
+                return
+            if result[0] != 'reopen':
+                break
+            _, schema, ids, note = result
+            counts = {}
+            for k, n in self.lib.counts_by_layer().items():
+                counts[ids.get(k, k)] = counts.get(ids.get(k, k), 0) + n
+            used = counts
         new, id_map = result
         self.lib.remap_layers(id_map)
         self.schema = new

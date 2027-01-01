@@ -143,10 +143,10 @@ def legend_schema():
 
 
 def default_schema():
-    """The built-in list: the legend, with its geodatabase mappings when they are available."""
+    """The built-in list: the legend's feature types and symbols, with no database attached."""
     try:
-        import profiles_data
-        return normalise(profiles_data.load())
+        import default_list
+        return normalise(default_list.load())
     except Exception:
         return normalise(legend_schema())
 
@@ -447,3 +447,12 @@ def parse_target(text, database):
             return None, '%s has no field "%s".' % (match, key.strip())
         fixed[names[key.strip().lower()]] = val.strip()
     return {'file': match, 'fixed': fixed}, None
+
+
+def keep_codes(target, before):
+    """Some databases have codes ending in a space. Editing a mapping as text must not trim them."""
+    for name, value in target['fixed'].items():
+        was = ((before or {}).get('fixed') or {}).get(name)
+        if was is not None and was.strip() == value:
+            target['fixed'][name] = was
+    return target

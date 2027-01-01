@@ -105,19 +105,36 @@ can be filled in then or later. The block name is stamped on every markup drawn
 on the map; change it under Map Settings. Licence, CP and FDU are not asked and
 export blank unless typed per markup in the full attribute table (Preferences).
 
+BUILDING A FEATURE LIST
+Setup > Feature list > Build or load a list. A list decides what a tech can draw
+and, when it is built from a database, where each markup goes on export.
+From a file geodatabase (.gdb folder) or a GeoPackage / zipped geodatabase:
+  GlyphPDF reads the feature classes, fields, coded-value domains, subtypes and
+  the values your data really uses. Each class is split into feature types by one
+  field (it suggests which). Tick the classes, the values, and what the tech fills
+  in; pick the field that takes the block name. "Only what the data uses" trims
+  long domains. Names that match the built-in legend get its symbols. ArcGIS is
+  not needed and the database is only read. Needs a version 10 or newer database.
+From a spreadsheet:
+  Save a blank spreadsheet template, fill it in with Excel, keep it as CSV, and
+  load it. One row is one feature type. "Tech fills in" takes questions separated
+  by ; with an optional type: Slope % [number]; Class [S1|S2|S3]. Save list >
+  Spreadsheet writes the current list the same way, for editing in bulk.
+Replace or add: adding a second database links types with the same name, so one
+drawn markup exports to both. Slope points are linked whatever they are called.
+Save list > Feature list for a tech makes the .gfl to send out.
+The program itself comes with a plain logging plan list and no database.
+
 DATABASES
-The built-in list is mapped to two geodatabases, Yucwmenlucwu and Gorman
-Group. Each markup is written to both, in each one's own feature class, field
-names and domain codes. Example, one slope arrow drawn with 64 %:
-    Yucwmenlucwu   HARVESTPOINT   Feature=Slope       Feature_ID=64   Angle=135
-    Gorman Group   HarvestPoint   PointFeature=Slope  Slope=64        Angle=135
-Database_mapping.csv lists where every feature type goes; change any line under
-Feature list > (pick the type) > Database. Every output table carries all the
-fields of the real feature class, in order, so loading is an Append with
-matching names: add the .gpkg in ArcMap 10.2.2+ or ArcGIS Pro and Append each
-table into the feature class of the same name. The GeoPackage was checked here
-with GDAL, not ArcGIS. The shapefiles are the fallback; their field names stop
-at 10 characters and the export README lists each shortened name.
+With a database attached, each markup is written in that database's own feature
+class, field names and domain codes. Change any line under Feature list > (pick
+the type) > Database, for example
+    HARVESTPOINT | Feature=Slope; Angle={azimuth}; Slope={SLOPE}
+Every output table carries all the fields of the real feature class, in order, so
+loading is an Append with matching names: add the .gpkg in ArcMap 10.2.2+ or
+ArcGIS Pro and Append each table into the feature class of the same name. The
+GeoPackage was checked with GDAL, not ArcGIS. The shapefiles are the fallback;
+their field names stop at 10 characters and the export README lists each one.
 
 IMPORTING
 Shapefile (needs its .prj; NAD83/WGS84 UTM, BC Albers or lon/lat), KML, KMZ.
@@ -158,18 +175,16 @@ To release a new version:
 1. Change VERSION near the top of app.py to a higher number and commit it to
    the main branch (this can be done in GitHub's web editor).
 2. GitHub builds GlyphPDF.exe and the installer on a Windows machine and publishes
-   a release with GlyphPDF_Setup.exe, latest.json and Logging_Plan.gfl
+   a release with GlyphPDF_Setup.exe and latest.json
    (.github/workflows/release.yml). Nothing is built if a release for that
    version already exists.
 3. Every installed copy offers it at its next start.
 To build and publish by hand instead: install Inno Setup, run Build_EXE.cmd,
 then Make_Release.cmd, then attach dist\GlyphPDF_Setup.exe and dist\latest.json to a new GitHub release.
 
-A new feature list alone can be pushed the same way: raise "revision" in
-Logging_Plan.gfl and release; each copy offers it and keeps existing markups.
 Windows may show a SmartScreen warning for an unsigned program the first time.
-The release files are public: anyone can download the program, and the
-program contains the two clients' database structure.
+The release files are public, so office feature lists (.gfl) stay out of the
+repository: send those to your techs directly.
 
 FILES
 app.py          the program             geo.py        GeoPDF reading + projections
@@ -179,10 +194,10 @@ gpkg.py         GeoPackage writer       interchange.py  KML/KMZ + shapefile impo
 icons.py        toolbar icons           glyph.ico / glyph.png  application icon
 updater.py      update check + install  make_release.py writes latest.json
 installer.iss   Inno Setup script for GlyphPDF_Setup.exe
-profiles_data.py  built-in list + database mappings
+default_list.py  built-in feature list  listbuild.py  lists from a database or CSV
+sourcedb.py     geodatabase / GeoPackage structure reader (read only)
 
 TESTED
 On Linux against TFL55_22-SW-01_LoggingPlanMap.pdf and both geodatabases.
-Not run here: the Windows EXE build, installing and updating on
-Windows, the GitHub build workflow, loading the export into ArcGIS, and the
-Open-with shell integration.
+GitHub's Windows build tests installing, updating and Open with GlyphPDF.
+Not tested: loading the export into ArcGIS.

@@ -2,7 +2,8 @@
 
 Done with small files in the person's own settings folder, so there is no open port for
 anything else on the computer to talk to. A window refreshes `alive` while it runs; a new
-start leaves a request and waits briefly for a window to take it or turn it down.
+start leaves a request and waits briefly for a window to take it. Windows that cannot
+(a question is open in them, say) leave it alone for the next one.
 """
 import json
 import os
@@ -10,7 +11,8 @@ import sys
 import time
 
 FRESH = 5.0                 # seconds since `alive` was touched for a window to count as running
-WAIT = 4.0
+WAIT = 1.3                  # how long a request stands before the new start opens its own window
+_declined = set()
 
 
 def _touch(path):
@@ -21,8 +23,8 @@ def _touch(path):
             pass
 
 
-def answer(folder, take):
-    """Called often by a running window. `take(path)` returns True when it will open the file."""
+def answer(folder, willing, take):
+    """Called often by a running window: takes the files it is `willing(path)` to open and passes them to `take(path)`."""
     os.makedirs(folder, exist_ok=True)
     alive = os.path.join(folder, 'alive')
     try:
@@ -32,53 +34,51 @@ def answer(folder, take):
     if old:
         _touch(alive)
     for name in os.listdir(folder):
-        if not name.endswith('.ask'):
+        if not name.endswith('.ask') or name in _declined:
             continue
         ask, mine = os.path.join(folder, name), os.path.join(folder, name[:-4] + '.taken')
         try:
-            if time.time() - os.path.getmtime(ask) > WAIT + 2:          # whoever asked has given up
+            if time.time() - os.path.getmtime(ask) > 30:        # left behind by a start that was cut short
                 os.remove(ask)
                 continue
-            os.rename(ask, mine)                                        # only one window can do this
-            with open(mine, encoding='utf-8') as handle:
+            with open(ask, encoding='utf-8') as handle:
                 path = json.load(handle)['path']
-            yes = isinstance(path, str) and take(path)
+            if not isinstance(path, str) or not willing(path):
+                _declined.add(name)
+                continue
+            os.rename(ask, mine)                                # only one window can do this, and not once it is withdrawn
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        os.replace(mine, os.path.join(folder, name[:-4] + ('.yes' if yes else '.no')))
+        take(path)
 
 
 def hand_over(folder, path):
-    """Offer a file to a running window. True when one has taken it."""
+    """Offer a file to the running windows. True when one has taken it."""
     try:
         if time.time() - os.path.getmtime(os.path.join(folder, 'alive')) > FRESH:
             return False
         if sys.platform == 'win32':
             import ctypes
-            ctypes.windll.user32.AllowSetForegroundWindow(-1)           # let that window come to the front
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)   # let that window come to the front
         stem = os.path.join(folder, '%d-%d' % (os.getpid(), time.time_ns()))
         with open(stem + '.new', 'w', encoding='utf-8') as handle:
             json.dump({'path': path}, handle)
         os.rename(stem + '.new', stem + '.ask')
     except OSError:
         return False
-    end, taken = time.time() + WAIT, False
-    while time.time() < end or taken:
-        for ending, result in (('.yes', True), ('.no', False)):
-            if os.path.exists(stem + ending):
-                _forget(stem + ending)
-                return result
-        if not taken and not os.path.exists(stem + '.ask'):
-            taken, end = True, time.time() + WAIT
-        elif taken and time.time() > end:
-            break
-        time.sleep(0.05)
-    _forget(stem + '.ask')
-    return False
-
-
-def _forget(path):
+    end = time.time() + WAIT
+    while time.time() < end and not os.path.exists(stem + '.taken'):
+        time.sleep(0.04)
+    for _ in range(50):
+        try:
+            os.remove(stem + '.ask')                            # withdrawn: nobody can take it any more
+            return False
+        except FileNotFoundError:
+            break                                               # somebody has
+        except OSError:
+            time.sleep(0.02)                                    # being read at this moment
     try:
-        os.remove(path)
+        os.remove(stem + '.taken')
     except OSError:
         pass
+    return True

@@ -3169,13 +3169,10 @@ class Glyph:
 
     def take_requests(self):
         """Files opened from Explorer while this window is up come here as tabs. A second map gets its own window."""
-        def take(path):
-            if self.root.grab_current() or not os.path.isfile(path) or (self.view_for(path) == 'map' and self.doc):
-                return False
-            self.root.after(1, lambda: (self.come_forward(), self.open_pdf(path)))
-            return True
+        def willing(path):
+            return not self.root.grab_current() and os.path.isfile(path) and not (self.doc and self.view_for(path) == 'map')
         try:
-            instance.answer(self.spool(), take)
+            instance.answer(self.spool(), willing, lambda path: self.root.after(1, lambda: (self.come_forward(), self.open_pdf(path))))
         except OSError:
             pass
         self.root.after(350, self.take_requests)

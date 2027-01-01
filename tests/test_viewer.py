@@ -285,6 +285,24 @@ class Viewer(unittest.TestCase):
         self.assertEqual((got, self.v.tab and self.v.tab.name), ([True], 'sent.pdf'))
         self.assertEqual([n for n in os.listdir(self.app.spool()) if n != 'alive'], [])
 
+    def test_one_window_saying_no_leaves_it_to_the_next(self):
+        folder, got, took = self.path('spool'), [], []
+        instance.answer(folder, None, None)
+        t = threading.Thread(target=lambda: got.append(instance.hand_over(folder, 'x.pdf')))
+        t.start()
+        end = time.time() + 1
+        while not took and time.time() < end:
+            instance.answer(folder, lambda p: False, took.append)
+            instance._declined.clear()                          # the next window has not seen it yet
+            instance.answer(folder, lambda p: True, took.append)
+        t.join()
+        self.assertEqual((got, took), ([True], ['x.pdf']))
+        t = threading.Thread(target=lambda: got.append(instance.hand_over(folder, 'y.pdf')))
+        t.start()
+        while t.is_alive():
+            instance.answer(folder, lambda p: False, took.append)
+        self.assertEqual((got, took), ([True, False], ['x.pdf']))
+
     def test_nobody_running(self):
         self.assertFalse(instance.hand_over(self.path('nowhere'), 'x.pdf'))
 

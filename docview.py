@@ -12,13 +12,16 @@ import os
 import re
 import tkinter as tk
 import webbrowser
-from tkinter import colorchooser, messagebox, ttk
+from tkinter import colorchooser, font as tkfont, messagebox, ttk
 
 import pypdfium2.raw as pdfium
 from PIL import Image, ImageTk
 
 import annots
 import docactions
+import docforms
+import docmore
+import formfields
 import pdfdoc
 
 GAP = 14                    # between pages, in screen pixels
@@ -51,7 +54,7 @@ class Tab:
         self.find, self.hits, self.at = '', [], -1
         self.cache = collections.OrderedDict()      # drawn pages
         self.thumbs = collections.OrderedDict()
-        self.toc = None
+        self.toc = self.item = self.field = None      # item: (page uid, pagedit item); field: (page uid, its id or number)
         self.kept = None
 
     @property
@@ -59,7 +62,7 @@ class Tab:
         return os.path.basename(self.d.path)
 
 
-class DocView(docactions.Actions):
+class DocView(docmore.More, docforms.FormTools, docactions.Actions):
     def __init__(self, app, kit, parent):
         self.app, self.k, self.root = app, kit, app.root
         self.tabs, self.tab = [], None
@@ -72,6 +75,8 @@ class DocView(docactions.Actions):
         self.photos, self.ready, self.tints, self.size = {}, {}, [], (1, 1)
         self.closed = False
         self.start_actions()
+        self.start_forms()
+        self.start_more()
         self.build(parent)
         self.root.after(4000, self.keep_recovery)
 
@@ -146,6 +151,7 @@ class DocView(docactions.Actions):
         for kind, icon, label in (('pen', 'create', 'Pen'), ('line', 'line', 'Line'), ('arrow', 'arrow', 'Arrow'), ('rect', 'rect', 'Rectangle'),
                                   ('ellipse', 'ellipse', 'Ellipse')):
             self.buttons[kind] = rbtn(g, icon, label, lambda m=kind: self.set_mode(m))
+        rbtn(g, 'cloud', 'More Shapes', self.shapes_menu)
         g = group(t, 'Add')
         rbtn(g, 'stamp', 'Stamp', self.stamp_menu)
         rbtn(g, 'sign', 'Signature', self.sign_menu)
@@ -190,6 +196,8 @@ class DocView(docactions.Actions):
         g = group(t, 'Export')
         rbtn(g, 'picture', 'As Images', self.export_images)
         rbtn(g, 'text', 'As Text', self.export_text)
+        self.forms_ribbon(add_tab, group, rbtn)
+        self.more_ribbon(add_tab, group, rbtn)
         self.set_mode('select')
 
     def menu(self):
@@ -208,14 +216,14 @@ class DocView(docactions.Actions):
                     m.add_command(label=item[0], accelerator=item[1], command=item[2])
             menu.add_cascade(label=title, menu=m)
         app = self.app
-        add('File', ('Open…', 'Ctrl+O', app.open_pdf_dialog), 'recent', None, ('Save', 'Ctrl+S', self.save), ('Save as…', 'Ctrl+Shift+S', self.save_as),
+        add('File', ('New blank document…', 'Ctrl+N', self.new_document), ('Open…', 'Ctrl+O', app.open_pdf_dialog), 'recent', None, ('Save', 'Ctrl+S', self.save), ('Save as…', 'Ctrl+Shift+S', self.save_as),
             ('Print…', 'Ctrl+P', self.print), None, ('Combine files…', '', self.combine),
             ('Show in its folder', '', lambda: self.tab and app.reveal(self.tab.d.path)), ('Document details…', 'Ctrl+D', self.details), None,
             ('Open as a map', '', self.to_map), ('Close tab', 'Ctrl+W', self.close_tab), ('Exit', '', app.close_app))
-        add('Edit', ('Undo', 'Ctrl+Z', self.undo), ('Redo', 'Ctrl+Y', lambda: self.undo(False)), None, ('Copy', 'Ctrl+C', self.copy),
-            ('Select all text', 'Ctrl+A', self.select_all), ('Delete comment', 'Del', self.delete), None, ('Find…', 'Ctrl+F', self.focus_find))
+        add('Edit', ('Undo', 'Ctrl+Z', self.undo), ('Redo', 'Ctrl+Y', lambda: self.undo(False)), None, ('Copy', 'Ctrl+C', self.copy), ('Replace words everywhere…', 'Ctrl+H', self.replace_all),
+            ('Select all text', 'Ctrl+A', self.select_all), ('Delete', 'Del', self.delete), None, ('Find…', 'Ctrl+F', self.focus_find))
         add('View', ('Fit page', 'Ctrl+0', lambda: self.set_fit('page')), ('Actual size', 'Ctrl+1', lambda: self.set_zoom(1.0)),
-            ('Fit width', 'Ctrl+2', lambda: self.set_fit('width')), None, ('Side panel', 'F4', self.toggle_side), ('Full screen', 'F11', self.full_screen))
+            ('Fit width', 'Ctrl+2', lambda: self.set_fit('width')), None, ('Side panel', 'F4', self.toggle_side), ('Night colours', '', self.toggle_night), ('Full screen', 'F11', self.full_screen))
         add('Setup', ('Make GlyphPDF the default PDF program…', '', app.make_default), ('Preferences…', '', app.preferences))
         add('Help', ('How to use', 'F1', self.help), ('Licences', '', app.show_licences),
             ('Check for updates', '', lambda: app.check_updates(silent=False)), ('About', '', app.show_about))
@@ -223,7 +231,7 @@ class DocView(docactions.Actions):
 
     def keys(self):
         """{key: action} while documents are showing."""
-        return {'<Control-s>': self.save, '<Control-Shift-S>': self.save_as, '<Control-p>': self.print, '<Control-f>': self.focus_find,
+        return {'<Control-n>': self.new_document, '<Control-s>': self.save, '<Control-Shift-S>': self.save_as, '<Control-p>': self.print, '<Control-f>': self.focus_find, '<Control-h>': self.replace_all,
                 '<Control-w>': self.close_tab, '<Control-d>': self.details, '<Control-Tab>': self.next_tab, '<Control-Shift-Tab>': lambda: self.next_tab(-1),
                 '<Control-Key-0>': lambda: self.set_fit('page'), '<Control-Key-1>': lambda: self.set_zoom(1.0),
                 '<Control-Key-2>': lambda: self.set_fit('width'), '<Control-plus>': lambda: self.zoom_step(1), '<Control-equal>': lambda: self.zoom_step(1),
@@ -233,9 +241,9 @@ class DocView(docactions.Actions):
     def plain_keys(self):
         """Keys that belong to a text box when one has the keyboard."""
         return {'<Control-z>': self.undo, '<Control-y>': lambda: self.undo(False), '<Control-c>': self.copy, '<Control-a>': self.select_all,
-                '<Delete>': self.delete, '<Prior>': lambda: self.key_scroll(0, -2), '<Next>': lambda: self.key_scroll(0, 2),
-                '<KeyPress-space>': lambda: self.key_scroll(0, 2), '<Up>': lambda: self.key_scroll(0, -1), '<Down>': lambda: self.key_scroll(0, 1),
-                '<Left>': lambda: self.key_scroll(-1, 0), '<Right>': lambda: self.key_scroll(1, 0), '<Home>': lambda: self.go_page(0),
+                '<Delete>': self.delete, '<Return>': self.finish_route, '<Prior>': lambda: self.key_scroll(0, -2), '<Next>': lambda: self.key_scroll(0, 2),
+                '<KeyPress-space>': lambda: self.key_scroll(0, 2), '<Up>': lambda: self.nudge(0, -1) or self.key_scroll(0, -1), '<Down>': lambda: self.nudge(0, 1) or self.key_scroll(0, 1),
+                '<Left>': lambda: self.nudge(-1, 0) or self.key_scroll(-1, 0), '<Right>': lambda: self.nudge(1, 0) or self.key_scroll(1, 0), '<Home>': lambda: self.go_page(0),
                 '<End>': lambda: self.go_page(10 ** 9)}
 
     def full_screen(self):
@@ -245,7 +253,7 @@ class DocView(docactions.Actions):
         if text is None:
             text = 'Open a PDF to start.' if not self.tab else \
                 'This PDF is protected by its author: it can be read, not changed.' if self.tab.d.locked else \
-                HINTS.get('place' if self.pending else self.mode, '')
+                HINTS['place'] if self.pending else self.status_hint() or HINTS.get(self.mode, '')
         self.app.status.config(text=text)
 
     # ------------------------------------------------------------ layout
@@ -389,7 +397,7 @@ class DocView(docactions.Actions):
         seen = self.on_screen()
         for i in seen:
             x, y, w, h = self.layout[i]
-            c.create_rectangle(x - t.x - 1, y - t.y - 1, x - t.x + w + 1, y - t.y + h + 1, fill='white', outline='#b9bfc6', tags='paper')
+            c.create_rectangle(x - t.x - 1, y - t.y - 1, x - t.x + w + 1, y - t.y + h + 1, fill='#101010' if self.night else 'white', outline='#b9bfc6', tags='paper')
             self.paint(i)
         for i in (seen[-1] + 1, seen[0] - 1) if seen else ():           # the neighbours, ready for the next scroll
             if 0 <= i < len(self.layout) and self.layout[i][2] * self.layout[i][3] <= WHOLE and self.wanted(i)[0] not in t.cache:
@@ -427,7 +435,7 @@ class DocView(docactions.Actions):
             if key not in self.ready:
                 while len(self.ready) > 8:
                     self.ready.pop(next(iter(self.ready)))
-                self.ready[key] = ImageTk.PhotoImage(self.dressed(i, found, box, s))
+                self.ready[key] = ImageTk.PhotoImage(self.for_screen(self.dressed(i, found, box, s)))
             self.put(i, self.ready[key], box[0] * s, box[1] * s)
             return
         self.jobs.append(i)
@@ -436,7 +444,7 @@ class DocView(docactions.Actions):
             a, img = old[3], t.cache[old]
             size = max(1, round((a[2] - a[0]) * s)), max(1, round((a[3] - a[1]) * s))
             if size[0] * size[1] < 9e6:
-                self.put(i, ImageTk.PhotoImage(img.resize(size, Image.Resampling.BILINEAR)), a[0] * s, a[1] * s)
+                self.put(i, ImageTk.PhotoImage(self.for_screen(img.resize(size, Image.Resampling.BILINEAR))), a[0] * s, a[1] * s)
 
     def put(self, i, photo, dx, dy):
         self.canvas.delete('p%d' % i)
@@ -448,7 +456,7 @@ class DocView(docactions.Actions):
         """The bare page picture with this session's comments and form entries on it."""
         t, page = self.tab, self.tab.d.pages[i]
         marks = t.d.on_page(page)
-        filled = [w for w in t.d.widgets(page) if w['name'] in t.d.fields] if t.d.fields else []
+        filled = [w for w in t.d.widgets(page) if 'design' in w or w['name'] in t.d.fields]
         if not marks and not filled:
             return img
         a, b = self.turn_point(page, box[0], box[1], True), self.turn_point(page, box[2], box[3], True)
@@ -458,28 +466,39 @@ class DocView(docactions.Actions):
 
     @staticmethod
     def filled_marks(t, widgets):
-        """Form entries not saved yet, as things to draw over the empty fields."""
+        """Fields made here, and form entries not saved yet, as things to draw over the page."""
         out = []
         for w in widgets:
             x0, y0, x1, y1 = w['rect']
             value = t.d.value(w)
-            out.append(annots.new('rect', color='#f4f8ff', width=0.1, fill='#f4f8ff', box=[x0 + 1, y0 + 1, x1 - 1, y1 - 1]))
+            if 'design' not in w:
+                out.append(annots.new('rect', color='#f4f8ff', width=0.1, fill='#f4f8ff', box=[x0 + 1, y0 + 1, x1 - 1, y1 - 1]))
+            elif w['border']:
+                out.append(annots.new('ellipse' if w['kind'] == 'radio' else 'rect', color='#495057', width=0.8, box=[x0 + 0.4, y0 + 0.4, x1 - 0.4, y1 - 0.4]))
             if w['kind'] in ('check', 'radio'):
                 if value == w['on']:
                     a, b = x1 - x0, y1 - y0
+                    if w['kind'] == 'radio':
+                        out.append(annots.new('ellipse', color='#212529', fill='#212529', width=0.5, box=[x0 + a * 0.28, y0 + b * 0.28, x1 - a * 0.28, y1 - b * 0.28]))
+                        continue
                     out.append(annots.new('pen', color='#212529', width=max(1, min(a, b) * 0.13), strokes=[
                         [[x0 + a * 0.22, y0 + b * 0.52], [x0 + a * 0.42, y0 + b * 0.74], [x0 + a * 0.78, y0 + b * 0.26]]]))
             elif value:
-                size = w['size'] or max(6, min(12, (y1 - y0) * 0.66))
+                wide, high, f = annots.frame({'box': w['rect'], 'turn': w['turn']})     # the field as it is read, whichever way the page lies
+                size = formfields.text_size(w)
                 text = '•' * len(value) if w['secret'] else dict(w['options']).get(value, value)
                 if w['lines']:
-                    out.append(annots.new('text', color='#212529', text=text, size=size, box=[x0, y0, x1, y1]))
-                    continue
-                text = text.replace('\n', ' ')
-                while annots.text_width(text, size) > x1 - x0 - 4 and len(text) > 1:
-                    text = text[:-1]
-                top = (y0 + y1 - size * annots.LEAD) / 2 - annots.PAD
-                out.append(annots.new('text', color='#212529', text=text, size=size, box=[x0, top, x1 + 200, top + size * 1.2 + 6]))
+                    left, top, right, low = 0, 0, wide, high
+                else:
+                    text = text.replace('\n', ' ')
+                    while annots.text_width(text, size) > wide - 4 and len(text) > 1:
+                        text = text[:-1]
+                    spare = wide - annots.text_width(text, size) - 2 * annots.PAD
+                    left = max(0, spare * w['align'] / 2)
+                    top = (high - size * annots.LEAD) / 2 - annots.PAD
+                    right, low = left + wide + 200, top + size * 1.2 + 6
+                (ax, ay), (bx, by) = ((f[0] * u + f[2] * v + f[4], f[1] * u + f[3] * v + f[5]) for u, v in ((left, top), (right, low)))
+                out.append(annots.new('text', color='#212529', text=text, size=size, turn=w['turn'], box=[min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)]))
         return out
 
     def work(self):
@@ -512,8 +531,6 @@ class DocView(docactions.Actions):
     @staticmethod
     def render(tab, page, s, box):
         """Draw part of a page as it is turned now. `box` is in turned page coordinates."""
-        if page.size is not None:
-            return Image.new('RGB', (max(1, math.ceil((box[2] - box[0]) * s)), max(1, math.ceil((box[3] - box[1]) * s))), 'white')
         tab.d.sync_hidden(page)
         w, h = tab.d.base_size(page)
         x0, y0, x1, y1 = box
@@ -543,6 +560,7 @@ class DocView(docactions.Actions):
             c.create_rectangle(x0 - 3, y0 - 3, x1 + 3, y1 + 3, outline=self.k.ACCENT, dash=(4, 3), tags='over')
             for x, y in self.handles(m, i):
                 c.create_rectangle(x - 4, y - 4, x + 4, y + 4, fill='white', outline=self.k.ACCENT, tags='over')
+        self.tool_overlay(seen)
         if self.draft:
             self.draw_draft()
 
@@ -668,6 +686,11 @@ class DocView(docactions.Actions):
     # ------------------------------------------------------------ tools
     def set_mode(self, mode):
         self.stop_editor()
+        self.route = self.at_mouse = None
+        if mode != self.mode:
+            self.radio_name = self.over = None
+            if self.tab:
+                self.tab.item = self.tab.field = None
         self.mode, self.pending, self.draft = mode, None, None
         for name, b in self.buttons.items():
             b.config(bg=self.k.BTN_ON if name == mode else self.k.PANEL)
@@ -680,7 +703,7 @@ class DocView(docactions.Actions):
             self.overlay()
 
     def show_cursor(self):
-        self.canvas.config(cursor='crosshair' if self.pending else {'hand': 'fleur', 'select': 'arrow', 'highlight': 'xterm', 'underline': 'xterm',
+        self.canvas.config(cursor='crosshair' if self.pending else {'hand': 'fleur', 'select': 'arrow', 'content': 'arrow', 'fields': 'arrow', 'newtext': 'xterm', 'highlight': 'xterm', 'underline': 'xterm',
                                                                    'strike': 'xterm'}.get(self.mode, 'crosshair'))
 
     def may_change(self):
@@ -786,11 +809,13 @@ class DocView(docactions.Actions):
         """Screen spots to drag for reshaping: the corner of a box, the ends of a line."""
         if 'box' in m:
             return [self.to_screen(i, m['box'][2], m['box'][3])]
-        if m.get('kind') in ('line', 'arrow') and 'pts' in m:
+        if m.get('kind') in ('line', 'arrow', 'polyline', 'polygon') and 'pts' in m:
             return [self.to_screen(i, *p) for p in m['pts']]
         return []
 
     def delete(self):
+        if self.tab and self.tool_delete():
+            return
         m, i = self.mark()
         if not m or not self.may_change():
             return
@@ -818,12 +843,17 @@ class DocView(docactions.Actions):
         t = self.tab
         if not t:
             return
-        gone, order = set(t.d.gone), [(p.uid, p.turn) for p in t.d.pages]
+        gone, order, ops = set(t.d.gone), [(p.uid, p.turn) for p in t.d.pages], {p.uid: p.ops for p in t.d.pages}
         if t.d.undo(back):
             for src, index, _ in gone ^ t.d.gone:
                 for p in t.d.pages:
                     if (p.src, p.index) == (src, index):
                         self.forget_picture(p)
+            for p in t.d.pages:
+                if ops.get(p.uid, p.ops) != p.ops:
+                    self.forget_picture(p)
+                    t.text, t.hits, t.at = None, [], -1
+            t.item = None
             t.thumbs.clear()
             t.picked &= {p.uid for p in t.d.pages}
             self.changed(pages=order != [(p.uid, p.turn) for p in t.d.pages])
@@ -832,6 +862,8 @@ class DocView(docactions.Actions):
     def escape(self):
         if self.editor:
             self.stop_editor(keep=False)
+        elif self.drop_route():
+            pass
         elif self.root.attributes('-fullscreen'):
             self.full_screen()
         elif self.pending or self.draft or self.mode != 'select':
@@ -858,10 +890,16 @@ class DocView(docactions.Actions):
                 t.selected = t.text = None
                 self.overlay()
                 self.show_style()
+            elif self.editing():
+                t.item = t.field = None
+                self.overlay()
             self.press = None
             return
         if self.pending:
             self.draft = {'kind': 'box', 'page': i, 'pts': [(x, y), (x, y)]}
+            return
+        if self.editing():
+            self.tool_press(e, i, x, y)
             return
         if self.mode == 'select' and self.press_select(e, i, x, y):
             return
@@ -930,6 +968,8 @@ class DocView(docactions.Actions):
         if d['kind'] in ('move', 'handle'):
             self.reshape(d, i, x, y, math.hypot(e.x - self.press[0], e.y - self.press[1]))
             return
+        if self.tool_drag(e, d, i, x, y, math.hypot(e.x - self.press[0], e.y - self.press[1])):
+            return
         a = d['pts'][0]
         if d['kind'] == 'pen':
             if math.hypot(x - d['pts'][-1][0], y - d['pts'][-1][1]) * self.scale() >= 2:
@@ -957,6 +997,7 @@ class DocView(docactions.Actions):
             d['last'] = (x, y)
         elif 'pts' in m:
             m['pts'][d['n']] = [x, y]
+            self.remeasure(m, i)
         else:
             b = m['box']
             nx, ny = max(b[0] + 8, x), max(b[1] + 8, y)
@@ -980,7 +1021,7 @@ class DocView(docactions.Actions):
         if d['kind'] == 'pen':
             if len(flat) > 2:
                 c.create_line(*flat, fill=self.ink, capstyle='round', joinstyle='round', **look)
-        elif d['kind'] in ('line', 'arrow'):
+        elif d['kind'] in ('line', 'arrow', 'callout'):
             c.create_line(*flat, fill=self.ink, arrow='last' if d['kind'] == 'arrow' else 'none', **look)
         elif d['kind'] in ('ellipse', 'rect'):
             (c.create_oval if d['kind'] == 'ellipse' else c.create_rectangle)(*flat, outline=self.ink, **look)
@@ -1014,6 +1055,8 @@ class DocView(docactions.Actions):
             if d['begun']:
                 self.changed()
             return
+        if self.tool_release(d, still):
+            return
         i, page = d['page'], t.d.pages[d['page']]
         (x0, y0), (x1, y1) = d['pts'][0], d['pts'][-1]
         box = [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
@@ -1040,6 +1083,16 @@ class DocView(docactions.Actions):
 
     def on_double(self, e):
         t = self.tab
+        if self.route:
+            self.on_press(e)
+            self.finish_route()
+            return
+        if t and self.mode == 'fields' and not self.pending:
+            self.on_press(e)
+            self.press = self.draft = None
+            if t.field:
+                self.field_settings()
+            return
         if not t or self.mode != 'select' or self.pending:
             self.on_press(e)
             return
@@ -1069,6 +1122,9 @@ class DocView(docactions.Actions):
         if not t or self.press or self.editor:
             return
         i, x, y = self.from_screen(e.x, e.y)
+        if self.editing() and not self.pending:
+            self.tool_motion(i, x, y)
+            return
         tip, cursor = '', None
         if i is not None and self.mode in ('select', 'hand') and not self.pending:
             m, field = self.hit(i, x, y), self.field_at(i, x, y)
@@ -1077,7 +1133,7 @@ class DocView(docactions.Actions):
                 tip = '  '.join(v for v in (m.get('author') and m['author'] + ':', (m.get('text') or '').replace('\n', ' ')) if v)
                 cursor = 'hand2'
             elif field:
-                cursor = 'xterm' if field['kind'] == 'text' else 'hand2'
+                tip, cursor = field.get('tip') or '', 'xterm' if field['kind'] == 'text' else 'hand2'
             elif link:
                 tip, cursor = link[1] if link[0] == 'web' else 'Go to page %d' % (link[1] + 1), 'hand2'
             elif self.mode == 'select' and self.letter(i, x, y) is not None:
@@ -1097,6 +1153,9 @@ class DocView(docactions.Actions):
         self.stop_editor()
         i, x, y = self.from_screen(e.x, e.y)
         m = tk.Menu(self.root, tearoff=0)
+        if i is not None and self.tool_menu(m, i, x, y):
+            m.tk_popup(e.x_root, e.y_root)
+            return
         hit = self.hit(i, x, y) if i is not None else None
         if hit:
             t.selected = (t.d.pages[i].uid, hit if 'rect' in hit else hit['id'])
@@ -1131,8 +1190,6 @@ class DocView(docactions.Actions):
     # ------------------------------------------------------------ text on the page
     def _tp(self, i):
         page = self.tab.d.pages[i]
-        if page.size is not None:
-            return None, None
         doc = self.tab.d.doc(page)
         return doc.textpage(page.index), doc.affine(page.index)
 
@@ -1217,8 +1274,6 @@ class DocView(docactions.Actions):
     def link(self, i, x, y):
         """('page', position) or ('web', address) under a spot."""
         t, page = self.tab, self.tab.d.pages[i]
-        if page.size is not None:
-            return None
         doc = t.d.doc(page)
         ux, uy = pdfdoc.apply(pdfdoc.invert(doc.affine(page.index)), x, y)
         found = pdfium.FPDFLink_GetLinkAtPoint(doc.page(page.index), ux, uy)
@@ -1308,13 +1363,16 @@ class DocView(docactions.Actions):
         self.status('Type the text. Click outside it when you are done.')
 
     def field_at(self, i, x, y):
-        return next((w for w in self.tab.d.widgets(self.tab.d.pages[i]) if w['rect'][0] <= x <= w['rect'][2] and w['rect'][1] <= y <= w['rect'][3]), None)
+        return next((w for w in self.tab.d.widgets(self.tab.d.pages[i]) if not w['locked'] and w['rect'][0] <= x <= w['rect'][2] and w['rect'][1] <= y <= w['rect'][3]), None)
 
     def edit_field(self, i, w):
         """Fill in a form field where it is."""
         if not self.may_change():
             return
         d = self.tab.d
+        if w['kind'] == 'sign':
+            self.sign_field(i, w)
+            return
         if w['kind'] in ('check', 'radio'):
             d.checkpoint()
             d.fields[w['name']] = w['on'] if d.value(w) != w['on'] or w['kind'] == 'radio' else '/Off'
@@ -1346,9 +1404,21 @@ class DocView(docactions.Actions):
 
     def next_field(self, w, way):
         self.stop_editor()
+        if not self.tab or not self.may_change():
+            return
+        if self.mode != 'select':
+            self.set_mode('select')
         d, here = self.tab.d, self.current()
-        listing = [(i, v) for i in range(max(0, here - 20), min(len(d.pages), here + 20)) for v in d.widgets(d.pages[i]) if v['kind'] in ('text', 'choice')]
-        at = next((n for n, (_, v) in enumerate(listing) if v is w), None)
+        if w is None:
+            i, v = next(((i, v) for i, v in self.fillable() if i >= here and v['kind'] in ('text', 'choice') and not d.value(v)), (None, None))
+            if v:
+                self.go_page(i, v['rect'][0], v['rect'][1])
+                self.edit_field(i, v)
+            else:
+                self.status('No empty fields from here on.')
+            return
+        listing = [(i, v) for i in range(max(0, here - 20), min(len(d.pages), here + 20)) for v in d.widgets(d.pages[i]) if v['kind'] in ('text', 'choice') and not v['locked']]
+        at = next((n for n, (_, v) in enumerate(listing) if (v['name'], v['rect']) == (w['name'], w['rect'])), None)
         if at is not None:
             i, v = listing[(at + way) % len(listing)]
             self.go_page(i, v['rect'][0], v['rect'][1])
@@ -1364,6 +1434,11 @@ class DocView(docactions.Actions):
         if 'field' in ed:
             x0, y0, x1, y1 = self.box_on_screen(i, ed['field']['rect'])
             w, h = max(24, x1 - x0), max(18, y1 - y0)
+        elif 'item' in ed:
+            x0, y0, x1, y1 = self.box_on_screen(i, ed['item']['rect'])
+            font = tkfont.Font(font=ed['widget'].cget('font'))
+            w, h = max(x1 - x0, font.measure(ed['widget'].get())) + 14, max(y1 - y0, font.metrics('linespace')) + 4
+            x0, y0 = x0 - 3, (y0 + y1 - h) / 2
         else:
             m, s = ed['mark'], self.scale()
             x0, y0, x1, y1 = self.box_on_screen(i, m['box'])
@@ -1381,10 +1456,17 @@ class DocView(docactions.Actions):
         self.canvas.delete('editor')
         w.destroy()
         self.canvas.focus_set()
+        if 'item' in ed:
+            self.finish_item(ed, text, keep)
+            return
         if 'field' in ed:
             f = ed['field']
             if f['kind'] == 'choice':
                 text = next((a for a, b in f['options'] if b == text), text)
+            wrong = formfields.check(f, text) if keep and text != d.value(f) else None
+            if wrong:
+                messagebox.showinfo(self.k.APP, '%s\n\n"%s" was not entered.' % (wrong, text[:60]), parent=self.root)
+                return
             if keep and text != d.value(f):
                 d.checkpoint()
                 d.fields[f['name']] = text

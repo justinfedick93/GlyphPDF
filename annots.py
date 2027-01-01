@@ -21,14 +21,14 @@ import pdfsave
 from pdfsave import _dict, _name, _numbers, _stream
 
 TEXT_KINDS = ('highlight', 'underline', 'strike')
-BOXES = ('text', 'rect', 'ellipse', 'stamp', 'image', 'sign')
+BOXES = ('text', 'rect', 'ellipse', 'cloud', 'redact', 'stamp', 'image', 'sign')
 TYPED = ('text', 'stamp')
 NAMES = {'highlight': 'Highlight', 'underline': 'Underline', 'strike': 'Strikeout', 'note': 'Note', 'text': 'Text box',
          'pen': 'Pen', 'line': 'Line', 'arrow': 'Arrow', 'rect': 'Rectangle', 'ellipse': 'Ellipse', 'stamp': 'Stamp',
-         'image': 'Picture', 'sign': 'Signature'}
+         'image': 'Picture', 'sign': 'Signature', 'polyline': 'Path', 'polygon': 'Area', 'cloud': 'Cloud', 'redact': 'To black out'}
 SUBTYPE = {'highlight': 'Highlight', 'underline': 'Underline', 'strike': 'StrikeOut', 'note': 'Text', 'text': 'FreeText',
            'pen': 'Ink', 'line': 'Line', 'arrow': 'Line', 'rect': 'Square', 'ellipse': 'Circle', 'stamp': 'Stamp',
-           'image': 'Stamp', 'sign': 'Stamp'}
+           'image': 'Stamp', 'sign': 'Stamp', 'polyline': 'PolyLine', 'polygon': 'Polygon', 'cloud': 'Polygon', 'redact': 'Redact'}
 NOTE = 18                   # a note's icon, in points
 LEAD = 1.2                  # line height
 PAD = 3
@@ -104,11 +104,60 @@ def fit_text(mark):
         mark['box'] = [x0, y0, max(x0 + need, x1 if mark.get('fixed') else 0), y1]
 
 
+def label_of(mark):
+    """The measurement written on a line, path or area, as a small text box of its own; None when there is none."""
+    if not mark.get('label') or 'pts' not in mark:
+        return None
+    p, size = mark['pts'], 9
+    if mark['kind'] == 'polygon':
+        x, y = (min(q[0] for q in p) + max(q[0] for q in p)) / 2, (min(q[1] for q in p) + max(q[1] for q in p)) / 2
+    else:                                   # halfway along
+        legs = [math.dist(a, b) for a, b in zip(p, p[1:])]
+        left, x, y = sum(legs) / 2, *p[0]
+        for (a, b), leg in zip(zip(p, p[1:]), legs):
+            if left <= leg and leg:
+                x, y = a[0] + (b[0] - a[0]) * left / leg, a[1] + (b[1] - a[1]) * left / leg
+                break
+            left -= leg
+    w, h = text_width(mark['label'], size) + 2 * PAD + 1, size * LEAD + 2 * PAD - 2
+    a, b = (w, h) if not mark.get('turn', 0) % 180 else (h, w)
+    return {'id': '', 'kind': 'text', 'text': mark['label'], 'size': size, 'color': mark['color'], 'fill': '#ffffff', 'width': 1, 'turn': mark.get('turn', 0),
+            'box': [x - a / 2, y - b / 2, x + a / 2, y + b / 2]}
+
+
+def cloud(box):
+    """The outline of a revision cloud around a box, as points."""
+    x0, y0, x1, y1 = box
+    w, h = max(1, x1 - x0), max(1, y1 - y0)
+    r = max(3, min(9, min(w, h) / 4))
+    out = []
+    for a, b, long in (((x0, y0), (x1, y0), w), ((x1, y0), (x1, y1), h), ((x1, y1), (x0, y1), w), ((x0, y1), (x0, y0), h)):
+        n = max(1, round(long / (r * 1.7)))
+        ang = math.atan2(b[1] - a[1], b[0] - a[0])
+        half = long / n / 2
+        for i in range(n):
+            cx, cy = a[0] + (b[0] - a[0]) * (i + 0.5) / n, a[1] + (b[1] - a[1]) * (i + 0.5) / n
+            for k in range(7):
+                t = ang + math.pi + math.pi * k / 6
+                out.append((cx + half * math.cos(t), cy + half * math.sin(t)))
+    return out
+
+
+def tail(mark):
+    """Where the pointer of a callout leaves its box."""
+    x0, y0, x1, y1 = mark['box']
+    tx, ty = mark['tip']
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    if abs(tx - cx) * (y1 - y0) > abs(ty - cy) * (x1 - x0):
+        return (x1 if tx > cx else x0), cy
+    return cx, (y1 if ty > cy else y0)
+
+
 def points(mark):
     """Every position that defines the mark."""
     if 'box' in mark:
         x0, y0, x1, y1 = mark['box']
-        return [(x0, y0), (x1, y1)]
+        return [(x0, y0), (x1, y1)] + ([tuple(mark['tip'])] if mark.get('tip') else [])
     if 'rects' in mark:
         return [(r[i], r[j]) for r in mark['rects'] for i, j in ((0, 1), (2, 3))]
     if 'strokes' in mark:
@@ -122,14 +171,21 @@ def bounds(mark):
     if mark['kind'] == 'note':
         return x0, y0, x0 + NOTE, y0 + NOTE
     pad = mark.get('width', 1) * (3.5 if mark['kind'] == 'arrow' else 0.5) + (2 if mark['kind'] == 'arrow' else 0) \
-        if mark['kind'] in ('pen', 'line', 'arrow') else 0
-    return x0 - pad, y0 - pad, x1 + pad, y1 + pad
+        if mark['kind'] in ('pen', 'line', 'arrow', 'polyline', 'polygon') else 10 if mark['kind'] == 'cloud' else 9 if mark.get('tip') else 0
+    out = x0 - pad, y0 - pad, x1 + pad, y1 + pad
+    label = label_of(mark)
+    if label:
+        b = label['box']
+        out = min(out[0], b[0]), min(out[1], b[1]), max(out[2], b[2]), max(out[3], b[3])
+    return out
 
 
 def move(mark, dx, dy):
     if 'box' in mark:
         b = mark['box']
         mark['box'] = [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy]
+    if mark.get('tip'):
+        mark['tip'] = [mark['tip'][0] + dx, mark['tip'][1] + dy]
     if 'pts' in mark:
         mark['pts'] = [[x + dx, y + dy] for x, y in mark['pts']]
     if 'strokes' in mark:
@@ -151,8 +207,17 @@ def hit(mark, x, y, slack):
     if not (x0 - slack <= x <= x1 + slack and y0 - slack <= y <= y1 + slack):
         return False
     near = slack + mark.get('width', 1) / 2
-    if mark['kind'] in ('line', 'arrow'):
-        return _near((x, y), *mark['pts']) <= near
+    label = label_of(mark)
+    if label and label['box'][0] <= x <= label['box'][2] and label['box'][1] <= y <= label['box'][3]:
+        return True
+    if mark['kind'] in ('line', 'arrow', 'polyline', 'polygon'):
+        p = mark['pts']
+        return any(_near((x, y), a, b) <= near for a, b in zip(p, p[1:] + (p[:1] if mark['kind'] == 'polygon' else [])))
+    if mark['kind'] == 'cloud':
+        b = mark['box']
+        return min(abs(x - b[0]), abs(x - b[2]), abs(y - b[1]), abs(y - b[3])) <= near + 6
+    if mark.get('tip') and not (mark['box'][0] - slack <= x <= mark['box'][2] + slack and mark['box'][1] - slack <= y <= mark['box'][3] + slack):
+        return _near((x, y), tail(mark), mark['tip']) <= near
     if mark['kind'] == 'pen':
         return any(_near((x, y), a, b) <= near for s in mark['strokes'] for a, b in zip(s, s[1:] or s))
     if mark['kind'] == 'rect' and not mark.get('fill'):
@@ -237,6 +302,11 @@ def draw(img, marks, scale, corner):
                 d.line([Q((r[0], y)), Q((r[2], y))], fill=solid, width=max(1, round((r[3] - r[1]) * 0.07 * scale * ss)))
         elif kind == 'note':
             _note(d, Q(b[:2]), NOTE * scale * ss, solid)
+        elif kind in ('polyline', 'polygon', 'cloud'):
+            p = [Q(v) for v in (cloud(m['box']) if kind == 'cloud' else m['pts'])]
+            _line(d, p + (p[:1] if kind != 'polyline' else []), solid, lw)
+        elif kind == 'redact':
+            d.rectangle(Q(m['box'][:2]) + Q(m['box'][2:]), fill=(0, 0, 0, 90), outline=(224, 49, 49, 255), width=max(1, round(1.2 * scale * ss)))
         elif kind in ('line', 'arrow'):
             _line(d, [Q(p) for p in m['pts']], solid, lw)
             if kind == 'arrow':
@@ -251,7 +321,14 @@ def draw(img, marks, scale, corner):
             (d.rectangle if kind == 'rect' else d.ellipse)(
                 shape, fill=rgb(m['fill']) + (255,) if m.get('fill') else None, outline=solid, width=lw)
         else:
+            if m.get('tip'):
+                _line(d, [Q(tail(m)), Q(m['tip'])], solid, max(1, round(scale * ss)))
+                barbs = arrow_head(tail(m), m['tip'], 1)
+                _line(d, [Q(barbs[0]), Q(m['tip']), Q(barbs[1])], solid, max(1, round(scale * ss)))
             _written(tile, m, scale * ss, Q((m['box'][0], m['box'][1])))
+        label = label_of(m)
+        if label:
+            _written(tile, label, scale * ss, Q(label['box'][:2]))
         if ss > 1:
             tile = tile.resize((bw, bh), Image.Resampling.BOX)
         img.paste(tile, box[:2], tile)
@@ -346,10 +423,23 @@ def _appearance(writer, m, fonts):
         if kind == 'arrow':
             a, b = arrow_head(*m['pts'], m['width'])
             path([a, m['pts'][1], b])
+    elif kind in ('polyline', 'polygon', 'cloud'):
+        r.colour(color, True)
+        r.op(m['width'], 'w')
+        p = [tuple(v) for v in (cloud(m['box']) if kind == 'cloud' else m['pts'])]
+        path(p + (p[:1] if kind != 'polyline' else []))
+    elif kind == 'redact':
+        r.rectangle(m['box'], outline=(224, 49, 49, 255), width=1.2)
     elif kind in ('rect', 'ellipse'):
         (r.rectangle if kind == 'rect' else r.ellipse)(m['box'], fill=rgb(m['fill']) + (255,) if m.get('fill') else None,
                                                        outline=color, width=m['width'])
     else:
+        if m.get('tip'):
+            r.colour(color, True)
+            r.op(1, 'w')
+            path([tail(m), tuple(m['tip'])])
+            barbs = arrow_head(tail(m), m['tip'], 1)
+            path([barbs[0], tuple(m['tip']), barbs[1]])
         w, h, matrix = frame(m)
         r.op('q', *matrix, 'cm')
         lines = []
@@ -394,6 +484,11 @@ def _appearance(writer, m, fonts):
                     r.op('BT /Helv', s, 'Tf 1 0 0 -1', x, y, 'Tm')
                     r.out.append(b'(' + pdfsave._escape(t) + b') Tj ET')
         r.op('Q')
+    label = label_of(m)
+    if label:
+        more, extra = _appearance(writer, label, fonts)
+        r.out.append(more)
+        res.update(extra)
     return b'\n'.join(r.out), res
 
 
@@ -437,6 +532,13 @@ def write(writer, page, mark, fonts):
         a[_name('BS')] = _dict(W=FloatObject(mark['width']))
         if kind == 'arrow':
             a[_name('LE')] = ArrayObject([_name('None'), _name('OpenArrow')])
+    elif kind in ('polyline', 'polygon', 'cloud'):
+        b = mark.get('box')
+        corners = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])] if b else mark['pts']
+        a[_name('Vertices')] = _numbers([v for p in corners for v in U(*p)])
+        a[_name('BS')] = _dict(W=FloatObject(mark['width']))
+        if kind == 'cloud':
+            a[_name('BE')] = _dict(S=_name('C'), I=NumberObject(1))
     elif kind in ('rect', 'ellipse'):
         a[_name('BS')] = _dict(W=FloatObject(mark['width']))
         if mark.get('fill'):
@@ -459,6 +561,10 @@ def valid(m):
             return False
         if not isinstance(m.get('text', ''), str) or (m.get('fill') and not re.fullmatch(r'#[0-9a-fA-F]{6}', m['fill'])):
             return False
+        if not isinstance(m.get('label', ''), str) or (m.get('tip') and not flat(m['tip'], 2)):
+            return False
+        if kind in ('polyline', 'polygon'):
+            return many(m['pts'], 2) and len(m['pts']) >= (2 if kind == 'polyline' else 3)
         if kind in TEXT_KINDS:
             return many(m['rects'], 4)
         if kind == 'pen':

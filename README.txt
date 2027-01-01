@@ -142,18 +142,45 @@ A georeferenced PDF opens in the map view; any other PDF opens in the document v
 Document and Map buttons at the top right switch, and GlyphPDF remembers the choice for
 that file. Opening a PDF from Explorer adds a tab to a window that is already open.
 
+THE MARKUP LIST
+Sort above the list orders it A to Z, by points, lines and areas, or most used first; or drag
+a type or group up or down. Block and reserves stay at the bottom unless you move them. The order is also the
+drawing order: among points, lines and areas alike, what is higher in the list is on top.
+
 THE DOCUMENT VIEW
 - Read: tabs, continuous scrolling, thumbnails, bookmarks, search, links, full screen.
 - Comment: highlight, underline, strikeout, notes, text boxes, pen, shapes, stamps,
   signatures (a picture of one, not a certificate) and pictures. They are saved as
   standard PDF comments, added to the end of the file, so the original is not rewritten.
-- Fill in forms: text, tick boxes, choices.
-- Pages: rotate, delete, drag to reorder, insert, extract, split, combine; export as images
+- Edit Page tab: retype, move, delete or recolour text that is already on the page; add
+  text and pictures; swap a picture; header, footer, page numbers and watermark. Text is
+  edited a line at a time and does not flow on to the next line. If an edit would disturb
+  anything else on the page, it is refused and the page stays as it was.
+- Forms tab: make fields (text, date, tick box, option, drop-down, signature), or let Find
+  Blanks turn the underlines and boxes of a printed form into fields. Move, resize, rename
+  and duplicate them, and say which must be filled in.
+- Fill in forms; save the entries as a table (.csv), fill in from one, or make one filled
+  copy for each of its rows. Flat Copy makes the version to send.
+- File > New blank document.
+- Tools tab:
+  Distance and Area measure the ground on a georeferenced page; on any other, the scale you
+  set (or one printed on the page, or something whose length you know). Metres or feet.
+  Compare lays two versions over each other, red for what went and blue for what came, and
+  lists every change. Replace All changes words in the whole file. Find in Folder looks
+  through every PDF in a folder.
+  Black out: Mark or Mark Words, then Apply. The page becomes a picture with the rest of its
+  words still searchable, so nothing is left under the black. GlyphPDF says if the same words
+  are still elsewhere in the file, and will not save marks that were never applied without asking.
+  Password saves a protected copy (AES-256); Unlock takes the protection off again, for
+  whoever has the password for changing. Night colours, Snapshot, and comments as a table.
+- Comments also include clouds, callouts, paths and outlines.
+- Pages: rotate, delete, drag to reorder, insert, extract, split, combine (pictures too); export as images
   or text. Taking pages out or moving them rewrites the file; a removed page is really gone.
 - Print, including at true size for scaled maps.
 - Unsaved changes are kept aside every few seconds and offered back after a crash.
-Protected PDFs can be read but not changed. Not included: editing the page's original text,
-reading text out of scans, blacking out text, and checking or making certificate signatures.
+Protected PDFs can be read but not changed. Not included: reading or editing text in scans,
+and certificate signatures (a signature here is a picture of one).
+A new blank document cannot be recovered after a crash until it has been saved once.
 
 FEATURE LISTS FOR DIFFERENT WORK
 Click the list name at the top of the Map markup panel to switch: General Markup, Logging
@@ -255,7 +282,10 @@ FILES
 app.py          the program             geo.py        GeoPDF reading + projections
 library.py      the shape library       schema.py     feature lists
 symbols.py      map symbology           export.py     GeoPackage / shapefile / ZIP
-docview.py, docactions.py   the document view and its tools
+docview.py, docactions.py, docforms.py, docmore.py   the document view and its tools
+pagework.py     blacking out, comparing, pictures as pages, passwords
+pagedit.py      changes to what is on a page
+formfields.py   form fields: made, read, written, found on a printed page
 docfile.py      pages, form entries, undo and saving of a document
 annots.py       comments: drawing them, writing and reading them as PDF comments
 printing.py     printing through Windows

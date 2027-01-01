@@ -11,6 +11,7 @@ import zipfile
 import maps
 
 import checks
+import default_list
 import export
 import geo
 import importer
@@ -241,6 +242,40 @@ class Starters(Folder):
         feats[0]['values'] = {}
         self.assertIn('No site name', [t for t, _ in checks.review(feats, s['layers'], 'Block', sch.job_field(s))])
         self.assertEqual(checks.review(feats, s['layers'], 'Block', ('Project name', 'project', False)), [])
+
+
+class ListOrder(unittest.TestCase):
+    def setUp(self):
+        self.s = starters.build('Logging Plan')
+        self.names = lambda s, g: [l['name'] for l in s['layers'] if sch.group_of(l) == g]
+
+    def test_logging_plan(self):
+        self.assertEqual(sch.groups(self.s)[-2:], ['Harvest methods', 'Block and reserves'])
+        self.assertEqual(self.names(self.s, 'Harvest methods'), ['Mechanical Fall', 'Hand Fall', 'Ground Skidding', 'Skidder Swing', 'Hoe Chuck',
+                                                                 'Grapple Yarding', 'Cable Yarding', 'Heli Yarding', 'Partial Cut'])
+        self.assertIsNone(sch.refine(self.s))
+
+    def test_an_office_list_is_regrouped_not_rewritten(self):
+        old = sch.normalise(default_list.load())
+        mine = dict(next(l for l in old['layers'] if l['name'] == 'Rock'), id='mine0001', name='Mine', group='Our own')
+        old['layers'].append(mine)
+        new = sch.refine(old, add=False)
+        strip = lambda s: {l['id']: {k: v for k, v in l.items() if k != 'group'} for l in s['layers']}
+        self.assertEqual(strip(new), strip(sch.normalise(old)))
+        self.assertEqual((sch.groups(new)[-1], self.names(new, 'Our own')), ('Block and reserves', ['Mine']))
+
+    def test_moving_and_sorting(self):
+        ids = {l['name']: l['id'] for l in self.s['layers']}
+        up = sch.move(self.s, 'group:Block and reserves', 'group:Field marks')
+        self.assertEqual(sch.groups(up)[:2], ['Block and reserves', 'Field marks'])
+        self.assertEqual(sch.groups(sch.sink(up)), sch.groups(self.s))
+        joined = sch.move(self.s, ids['Swamp'], ids['NCD'], True)
+        self.assertEqual(self.names(joined, 'Streams'), ['Classifiable Stream', 'NCD', 'Swamp', 'Reach Break'])
+        for how in ('name', 'kind', 'used'):
+            s = sch.arrange(self.s, how, {ids['Ridge']: 5})
+            self.assertEqual(sorted(l['id'] for l in s['layers']), sorted(ids.values()))
+        self.assertEqual(s['layers'][0]['name'], 'Ridge')
+        self.assertEqual(sch.groups(sch.arrange(self.s, 'name'))[-1], 'Block and reserves')
 
 
 class Importing(Folder):

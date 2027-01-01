@@ -2,17 +2,20 @@
 import base64
 import io
 import os
+import re
 import shutil
 import tempfile
 import unittest
 
 import pypdf
 from PIL import Image, ImageChops
-from pypdf.generic import (ArrayObject, BooleanObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject)
+from pypdf.generic import (ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject)
 
 import annots
 import docfile
+import formfields
 import maps
+import pagedit
 import pdfdoc
 import pdfsave
 
@@ -52,6 +55,18 @@ def paper(path, pages=4, turn=0, form=False):
     with open(path, 'wb') as handle:
         w.write(handle)
     return path
+
+
+def printed_form(path):
+    """One page with the kinds of blanks people print."""
+    w = pypdf.PdfWriter(clone_from=paper(path, 1))
+    page = w.pages[0]
+    text = (b'BT /F1 11 Tf 72 600 Td (Name: ____________________   Date: ___________) Tj ET '
+            b'BT /F1 11 Tf 72 560 Td (Signature) Tj ET 130 558 m 330 558 l S '
+            b'72 520 11 11 re S BT /F1 11 Tf 90 521 Td (I have read this) Tj ET '
+            b'72 400 200 60 re S BT /F1 11 Tf 72 466 Td (Comments) Tj ET 72 690 m 300 690 l S')
+    page[N('/Contents')] = pdfsave._stream(w, page['/Contents'].get_data() + b' ' + text)
+    w.write(path)
 
 
 def one_of_each():
@@ -195,6 +210,152 @@ class Documents(unittest.TestCase):
         self.addCleanup(b.close)
         self.assertEqual(a.viewports(0), b.viewports(0))
         self.assertEqual(len(geo.read_page_georefs(a, 0)), len(geo.read_page_georefs(b, 0)))
+
+    def test_saving_again_and_again(self):
+        """Files that end in a cross-reference stream: each save may not trip over the one before."""
+        w = pypdf.PdfWriter(clone_from=paper(self.path('a.pdf'), 2))
+        src = self.path('x.pdf')
+        w.write(src)
+        import pypdfium2
+        q = pypdfium2.PdfDocument(src)
+        q.save(src + '2')
+        q.close()
+        d = self.open(src + '2')
+        for n in range(4):
+            d = self.open(src + '2')
+            self.assertEqual(len(d.on_page(d.pages[0])), n)
+            d.on_page(d.pages[0]).append(annots.new('note', text='n%d' % n, pts=[[100 + 30 * n, 100]]))
+            d.forms.setdefault(d.pages[1].uid, []).append(formfields.new('text', [100, 200 + 30 * n, 200, 220 + 30 * n], 'f%d' % n))
+            d.save()
+            with open(src + '2', 'rb') as handle:
+                data = handle.read()
+            names = re.findall(rb'[\r\n](\d+) 0 obj\s*<<[^>]*/XRef', data)
+            self.assertEqual(len(names), len(set(names)))
+        r = pypdf.PdfReader(src + '2')
+        self.assertEqual([a['/Contents'] for a in r.pages[0]['/Annots']], ['n0', 'n1', 'n2', 'n3'])
+        self.assertEqual(sorted(r.get_fields()), ['f0', 'f1', 'f2', 'f3'])
+
+    def kinds(self):
+        N_ = formfields.new
+        return [N_('text', [72, 160, 272, 180], 'Name', value='Justin (GIS)', required=True, tip='Your name'), N_('text', [72, 190, 272, 250], 'Notes', lines=True, value='one\ntwo'),
+                N_('text', [300, 160, 400, 180], 'Start', format='date', value='2027-01-02'), N_('check', [72, 260, 85, 273], 'Agree', value='/Yes'),
+                N_('radio', [72, 290, 85, 303], 'Size', on='Small'), N_('radio', [102, 290, 115, 303], 'Size', on='Large 1', value='/Large_1'),
+                N_('choice', [72, 320, 222, 340], 'Crew', options=[['a', 'Crew A'], ['b', 'Crew B']], value='b'), N_('sign', [72, 360, 272, 400], 'Signed'),
+                N_('text', [300, 200, 400, 220], 'Owner.Phone', align=2, value='250'), N_('text', [300, 230, 400, 250], 'Owner.Mail'), N_('text', [300, 260, 400, 280], 'Name')]
+
+    def test_make_a_form(self):
+        for turn in (0, 90):
+            d = self.open(paper(self.path('a.pdf'), 2, turn))
+            d.forms[d.pages[0].uid] = self.kinds()
+            out = self.path('b%d.pdf' % turn)
+            d.save(out)
+            r = pypdf.PdfReader(out)
+            f = r.get_fields()
+            self.assertEqual({k: f[k].get('/V') for k in ('Name', 'Notes', 'Start', 'Agree', 'Size', 'Crew', 'Owner.Phone')}, {
+                'Name': 'Justin (GIS)', 'Notes': 'one\ntwo', 'Start': '2027-01-02', 'Agree': '/Yes', 'Size': '/Large_1', 'Crew': 'b', 'Owner.Phone': '250'})
+            self.assertEqual((f['Signed']['/FT'], f['Name']['/Ff'], f['Name']['/TU']), ('/Sig', 2, 'Your name'))
+            again = self.open(out)
+            back = again.widgets(again.pages[0])
+            self.assertEqual([(w['kind'], w['name'], w['format']) for w in back], [(k['kind'], k['name'], k['format']) for k in self.kinds()])
+            for w, k in zip(back, self.kinds()):
+                for a, b in zip(w['rect'], k['rect']):
+                    self.assertAlmostEqual(a, b, 1)
+            pic = again.sources[0].render(0, 2, (72, 160, 272, 180)).convert('L')
+            self.assertLess(pic.crop((6, 6, 200, 34)).getextrema()[0], 100)
+            # take one over from the file, move it, drop another, fill a third
+            page = again.pages[0]
+            again.checkpoint()
+            f = again.design(page, back[0])
+            f['rect'] = [v + 5 for v in f['rect']]
+            again.gone.add((0, 0, back[7]['n']))
+            again.fields['Crew'] = 'a'
+            self.assertEqual(len(again.widgets(page)), 10)
+            again.save()
+            r = pypdf.PdfReader(out).get_fields()
+            self.assertEqual((r['Crew']['/V'], 'Signed' in r, 'Owner.Mail' in r), ('a', False, True))
+            self.assertEqual(len(pypdf.PdfReader(out).pages[0]['/Annots']), 10)
+            self.assertTrue(again.undo())
+            self.assertEqual(len(again.widgets(page)), 11)
+
+    def test_form_on_a_new_document_and_flat_copy(self):
+        d = self.open('Untitled.pdf', blank=(612, 792))
+        self.assertTrue(d.dirty and d.untitled)
+        d.forms[d.pages[0].uid] = self.kinds()
+        d.fields['Name'] = 'Somebody Else'
+        d.on_page(d.pages[0]).append(annots.new('stamp', text='DRAFT', box=[300, 400, 400, 440]))
+        d.save(self.path('n.pdf'))
+        self.assertFalse(d.dirty)
+        self.assertEqual(pypdf.PdfReader(self.path('n.pdf')).get_fields()['Name']['/V'], 'Somebody Else')
+        flat = d.flat()
+        r = pypdf.PdfReader(io.BytesIO(flat))
+        self.assertEqual((r.get_fields() or {}, [a for a in r.pages[0].get('/Annots') or []]), ({}, []))
+        self.assertIn('Somebody Else', r.pages[0].extract_text())
+
+    def test_find_blanks(self):
+        printed_form(self.path('b.pdf'))
+        d = pdfdoc.Doc(self.path('b.pdf'))
+        self.addCleanup(d.close)
+        got = formfields.find(d, 0, [])
+        self.assertEqual([(f['kind'], f['name'], f['format'], f['lines']) for f in got], [
+            ('text', 'Name', '', False), ('text', 'Date', 'date', False), ('sign', 'Signature', '', False), ('check', 'I have read this', '', False),
+            ('text', 'Comments', '', True)])
+        self.assertEqual(formfields.find(d, 0, [f['rect'] for f in got]), [])
+
+    def test_edit_what_is_on_the_page(self):
+        src = paper(self.path('a.pdf'), 2, form=True)
+        d = self.open(src)
+        page = d.pages[0]
+        look = lambda: pagedit.Editor(d.doc(d.pages[0]), 0).items()
+        line = next(i for i in look() if 'Second' in i['text'])
+        d.checkpoint()
+        d.edit(page, {'op': 'line', 'n': line['n'], 'text': 'Another line altogether'})
+        d.edit(page, {'op': 'text', 'text': 'Łódź', 'm': [1, 0, 0, 1, 72, 600], 'size': 14, 'color': '#1971c2'})
+        first = next(i for i in look() if 'secret1' in i['text'])
+        d.edit(page, {'op': 'remove', 'n': first['n']})
+        buf = io.BytesIO()
+        Image.new('RGB', (20, 10), (200, 0, 0)).save(buf, 'PNG')
+        d.edit(page, {'op': 'image', 'data': base64.b64encode(buf.getvalue()).decode(), 'm': [100, 0, 0, 50, 300, 300]})
+        d.fields['who'] = 'Justin'
+        d.save()
+        text = self.words(self.path('a.pdf'))
+        self.assertIn('Another line altogether', text[0])
+        self.assertIn('Łódź', text[0])
+        self.assertNotIn('secret1', text[0])
+        self.assertIn('secret2', text[1])
+        self.assertEqual(pypdf.PdfReader(src).get_fields()['who']['/V'], 'Justin')
+        self.assertEqual(len(pypdf.PdfReader(src).pages[0].images), 1)
+        self.assertTrue(d.undo())
+        self.assertIn('Second line', ' '.join(i['text'] for i in look()))
+
+    def test_an_edit_that_would_disturb_the_page_is_refused(self):
+        d = self.open(paper(self.path('a.pdf'), 1))
+        real, pagedit.undisturbed = pagedit.undisturbed, lambda *a: False
+        try:
+            self.assertRaises(pagedit.Refused, d.edit, d.pages[0], {'op': 'remove', 'n': [0]})
+        finally:
+            pagedit.undisturbed = real
+        self.assertEqual((d.pages[0].ops, d.dirty), ((), False))
+
+    def test_edit_a_map(self):
+        import geo
+        src = maps.geopdf(self.path('m.pdf'))
+        w = pypdf.PdfWriter(clone_from=src)                 # content in pieces, with a layer open across them, as GIS programs write it
+        page = w.pages[0]
+        data = page['/Contents'].get_data()
+        page[N('/Contents')] = ArrayObject([pdfsave._stream(w, b'q 0.5 g ' + data), pdfsave._stream(w, b' BT /F1 12 Tf 60 60 Td (Old title) Tj ET 30 30 20 20 re f Q')])
+        font = w._add_object(DictionaryObject({N('/Type'): N('/Font'), N('/Subtype'): N('/Type1'), N('/BaseFont'): N('/Helvetica')}))
+        page[N('/Resources')] = DictionaryObject({**page['/Resources'].get_object(), N('/Font'): DictionaryObject({N('/F1'): font})})
+        w.write(self.path('p.pdf'))
+        d = self.open(self.path('p.pdf'))
+        line = next(i for i in pagedit.Editor(d.doc(d.pages[0]), 0).items() if i['text'] == 'Old title')
+        d.edit(d.pages[0], {'op': 'line', 'n': line['n'], 'text': 'New title'})
+        d.save(self.path('q.pdf'))
+        a, b = pdfdoc.Doc(src), pdfdoc.Doc(self.path('q.pdf'))
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        self.assertEqual(a.viewports(0), b.viewports(0))
+        self.assertEqual(len(geo.read_page_georefs(a, 0)), len(geo.read_page_georefs(b, 0)))
+        self.assertIn('New title', self.words(self.path('q.pdf'))[0])
 
     def test_passwords(self):
         w = pypdf.PdfWriter(clone_from=paper(self.path('a.pdf'), 1))

@@ -111,15 +111,40 @@ def is_ours(ref):
         return False
 
 
+def reader_for(data, password=None):
+    """A pypdf reader that reads files saved more than once correctly.
+
+    Every save can end in a cross-reference stream, and the next save may reuse its number for
+    something else. pypdf keeps the old stream under that number; forgetting it makes pypdf look
+    the number up properly, as other readers do.
+    """
+    reader = pypdf.PdfReader(io.BytesIO(data), strict=False)
+    if reader.is_encrypted:
+        reader.decrypt(password or '')
+    for key, obj in list(reader.resolved_objects.items()):
+        if isinstance(obj, DictionaryObject) and obj.get('/Type') == '/XRef':
+            del reader.resolved_objects[key]
+    return reader
+
+
+def adding_writer(data):
+    """A pypdf writer whose changes are added to the end of the file."""
+    writer = pypdf.PdfWriter(reader_for(data), incremental=True)
+    writer._add_object(NullObject())        # the number the last save's index may have used
+    return writer
+
+
 class NeedPassword(ValueError):
     pass
 
 
 class Doc:
-    def __init__(self, path, password=None, forms=False):
+    def __init__(self, path, password=None, forms=False, data=None):
         self.path = path
-        with open(path, 'rb') as handle:
-            self.data = handle.read()
+        self.data = data
+        if data is None:
+            with open(path, 'rb') as handle:
+                self.data = handle.read()
         if b'%PDF-' not in self.data[:2048]:
             raise ValueError('This file is not a PDF.')
         try:
@@ -130,6 +155,7 @@ class Doc:
             raise ValueError('This PDF is damaged and cannot be opened (%s).' % exc)
         self._reader, self._page, self._affine, self._text = None, (None, None), {}, (None, None)
         self.password = password
+        self.hidden = {}                # page -> numbers of the annotations not being drawn
         self.forms = False
         if forms:
             try:
@@ -147,9 +173,7 @@ class Doc:
     @property
     def reader(self):
         if self._reader is None:
-            self._reader = pypdf.PdfReader(io.BytesIO(self.data), strict=False)
-            if self._reader.is_encrypted:
-                self._reader.decrypt(self.password or '')
+            self._reader = reader_for(self.data, self.password)
         return self._reader
 
     def page(self, index):
@@ -199,13 +223,18 @@ class Doc:
     def encrypted(self):
         return pdfium.FPDF_GetSecurityHandlerRevision(self.pdf) >= 0
 
-    def hide_annotation(self, index, number, hidden=True):
-        """Stop (or start) drawing one of the page's comments. Only in memory."""
-        annot = pdfium.FPDFPage_GetAnnot(self.page(index), number)
-        if annot:
-            flags = pdfium.FPDFAnnot_GetFlags(annot)
-            pdfium.FPDFAnnot_SetFlags(annot, flags | 2 if hidden else flags & ~2)
-            pdfium.FPDFPage_CloseAnnot(annot)
+    def hide_only(self, index, numbers):
+        """Draw every annotation of a page except these. Only in memory."""
+        have, page = self.hidden.get(index, set()), self.page(index)
+        for n in numbers ^ have:
+            annot = pdfium.FPDFPage_GetAnnot(page, n)
+            if annot:
+                flags = pdfium.FPDFAnnot_GetFlags(annot)
+                pdfium.FPDFAnnot_SetFlags(annot, flags | 2 if n in numbers else flags & ~2)
+                pdfium.FPDFPage_CloseAnnot(annot)
+        if numbers != have:
+            self.hidden[index] = set(numbers)
+            self.drop_page()            # form fields are only looked at when a page is loaded
 
     def rect(self, index):
         w, h = self.size(index)
@@ -269,7 +298,7 @@ class Doc:
 
     def without_ours(self):
         """Show the page without the artwork an earlier save drew on it. The file is not changed."""
-        writer = pypdf.PdfWriter(io.BytesIO(self.data), incremental=True)
+        writer = adding_writer(self.data)
         if not remove_ours(writer):
             return False
         out = io.BytesIO()

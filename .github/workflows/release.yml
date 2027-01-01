@@ -60,6 +60,8 @@ jobs:
           python -m pip install -r requirements.txt
           python make_version.py
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name GlyphPDF --icon glyph.ico --version-file version_info.txt --add-data "glyph.ico;." --add-data "glyph.png;." --add-data "config.json;." --add-data "THIRD_PARTY.txt;." app.py
+          python -m PyInstaller.utils.cliutils.archive_viewer -l -r dist/GlyphPDF.exe > contents.txt
+          if ! grep -q "cryptography" contents.txt; then echo "The encryption library is missing from the program"; exit 1; fi
 
       - name: Build the installer (GlyphPDF_Setup.exe)
         if: steps.version.outputs.exists == 'false'

@@ -16,12 +16,14 @@ from PIL import Image, ImageOps, ImageTk
 
 import annots
 import docfile
+import formfields
 import pdfdoc
 import printing
 
 THUMB = 132
 PICTURES = [('Pictures', '*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff')]
 PDFS = [('PDF files', '*.pdf')]
+MIXED = [('PDF files and pictures', '*.pdf *.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff')]
 STAMPS = (('APPROVED', '#2f9e44'), ('REVIEWED', '#1971c2'), ('DRAFT', '#868e96'), ('FINAL', '#2f9e44'), ('FOR REVIEW', '#f08c00'),
           ('REVISED', '#7048e8'), ('CONFIDENTIAL', '#e03131'), ('VOID', '#e03131'))
 
@@ -67,7 +69,7 @@ class Actions:
     def open(self, path):
         """Open a file in its own tab, or come back to it. Returns True when it is showing."""
         full = os.path.normcase(os.path.abspath(path))
-        same = next((t for t in self.tabs if os.path.normcase(os.path.abspath(t.d.path)) == full), None)
+        same = next((t for t in self.tabs if not t.d.untitled and os.path.normcase(os.path.abspath(t.d.path)) == full), None)
         if same:
             self.show(same)
             return True
@@ -186,6 +188,8 @@ class Actions:
     def leave(self, tab):
         """Nothing left to recover, and the page to come back to next time."""
         self.forget_recovery(tab)
+        if tab.d.untitled:
+            return
         places = dict(self.app.settings.get('doc_places') or {})
         path = os.path.abspath(tab.d.path)
         places.pop(path, None)
@@ -217,27 +221,40 @@ class Actions:
             if tab.kept == step:
                 continue
             tab.kept = step
+            if d.untitled:
+                continue
             if not d.dirty:
                 self.forget_recovery(tab)
                 continue
             try:
                 path = self.recovery_path(tab)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
+                base = d.stamp != d.opened          # saved since: what is done here still counts from the file as it was opened
+                if base and not os.path.exists(path + '.base'):
+                    with open(path + '.new', 'wb') as handle:
+                        handle.write(d.sources[0].data)
+                    os.replace(path + '.new', path + '.base')
                 with open(path + '.new', 'w', encoding='utf-8') as handle:
-                    json.dump({'stamp': d.stamp, 'sources': [s.path for s in d.sources], 'next': d.next,
-                               'pages': [[p.uid, p.src, p.index, p.turn, p.size] for p in d.pages],
-                               'marks': {str(u): m for u, m in d.marks.items()}, 'gone': sorted(d.gone), 'fields': d.fields}, handle)
+                    json.dump({'stamp': d.stamp, 'base': base, 'sources': d.origins, 'next': d.next,
+                               'pages': [[p.uid, p.src, p.index, p.turn, p.ops] for p in d.pages],
+                               'marks': {str(u): m for u, m in d.marks.items()}, 'gone': sorted(d.gone), 'fields': d.fields,
+                               'forms': {str(u): f for u, f in d.forms.items()}}, handle)
                 os.replace(path + '.new', path)
             except OSError:
                 pass
         self.show_dirty()
         self.root.after(4000, self.keep_recovery)
 
+    @staticmethod
+    def drop_recovery(path):
+        for p in (path, path + '.base'):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
     def forget_recovery(self, tab):
-        try:
-            os.remove(self.recovery_path(tab))
-        except OSError:
-            pass
+        self.drop_recovery(self.recovery_path(tab))
 
     def offer_recovery(self, tab):
         d = tab.d
@@ -247,7 +264,14 @@ class Actions:
             if d.locked or tuple(data['stamp']) != tuple(d.stamp):
                 raise ValueError('the file has changed since')
             marks = {int(u): [m for m in ms if annots.valid(m)] for u, ms in data['marks'].items()}
-            pages = [docfile.Page(int(u), int(s), int(i), int(t) % 360, tuple(z) if z else None) for u, s, i, t, z in data['pages']]
+            pages = [docfile.Page(int(u), int(s), int(i), int(t) % 360, ops or ()) for u, s, i, t, ops in data['pages']]
+            if not all(isinstance(op, dict) for p in pages for op in p.ops):
+                raise ValueError('not a list of edits')
+            base = None
+            if data.get('base'):
+                with open(self.recovery_path(tab) + '.base', 'rb') as handle:
+                    base = handle.read()
+            forms = {int(u): [f for f in fs if formfields.valid(f)] for u, fs in data['forms'].items()}
             gone = {tuple(int(v) for v in g) for g in data['gone']}
             fields, extra, after = {str(a): str(b) for a, b in data['fields'].items()}, list(data['sources'][1:]), int(data['next'])
         except FileNotFoundError:
@@ -259,16 +283,25 @@ class Actions:
                 self.k.APP, 'GlyphPDF closed before the last changes to %s were saved.\n\nBring them back?' % tab.name, parent=self.root):
             self.forget_recovery(tab)
             return
-        before = d._snapshot()
+        before, first = d._snapshot(), d.sources[0]
         try:
-            for path in extra:
-                d.insert_file(path, 0)
+            if base:
+                d.start_from(base)
+            for origin in extra:
+                if not isinstance(origin, list):
+                    d.insert_file(origin, 0)
+                elif origin[0] == 'data':
+                    d.insert_data(0, base64.b64decode(origin[1]))
+                else:
+                    d.insert_blank(0, origin[1:3])
             for p in pages:
-                if p.size is None and not 0 <= p.index < d.sources[p.src].page_count:
+                if not 0 <= p.index < d.sources[p.src].page_count:
                     raise ValueError('a file whose pages were inserted has changed')
+                d.doc(p)                            # replays the edits of its content
                 d.notes(p)                          # comments already in the file are part of the recovered set
-            d.pages, d.marks, d.gone, d.fields, d.next = pages, marks, gone, fields, after
+            d.pages, d.marks, d.gone, d.fields, d.forms, d.next = pages, marks, gone, fields, forms, after
         except Exception as exc:
+            d.start_from(first.data)
             d._restore(before)
             messagebox.showwarning(self.k.APP, 'The changes could not be brought back: %s.' % exc, parent=self.root)
 
@@ -708,6 +741,7 @@ class Actions:
 
     def place(self, i, box, still):
         mark, w, h = self.pending
+        for_page = mark.pop('page', False)
         t, page = self.tab, self.tab.d.pages[i]
         if still:
             u, v = self.turn_point(page, box[0], box[1])
@@ -719,6 +753,10 @@ class Actions:
             k = max(0.02, min((box[2] - box[0]) / a, (box[3] - box[1]) / b))
             box = [box[0], box[1], box[0] + a * k, box[1] + b * k]
         mark['box'], mark['turn'] = [round(v, 2) for v in box], (360 - page.turn) % 360
+        if for_page:
+            self.pending = None
+            self.place_picture(i, mark)
+            return
         t.d.checkpoint()
         t.d.on_page(page).append(mark)
         self.set_mode('select')
@@ -900,7 +938,7 @@ class Actions:
             self.app.reveal(paths[0])
 
     def combine(self):
-        paths = filedialog.askopenfilenames(parent=self.root, initialdir=self.app.start_dir(), title='Files to combine', filetypes=PDFS)
+        paths = filedialog.askopenfilenames(parent=self.root, initialdir=self.app.start_dir(), title='Files to combine', filetypes=MIXED)
         paths = paths and self.k.CombineDialog(self.root, self, list(paths)).run()
         target = paths and self.ask_save('Combined.pdf', folder=os.path.dirname(paths[0]))
         if target and self.attempt(lambda: docfile.combine(paths, target)):
@@ -958,6 +996,10 @@ class Actions:
             return True
         if not self.may_change():
             return False
+        if path is None and t.d.untitled:
+            return self.save_as()
+        if not self.settle_blackouts():
+            return False
         if path is None and t.d.changed_outside() and not messagebox.askyesno(
                 self.k.APP, '%s has been changed by another program since you opened it. Saving replaces that version with yours.\n\nSave anyway?' % t.name,
                 parent=self.root):
@@ -966,17 +1008,23 @@ class Actions:
                 self.k.APP, '%s carries a digital signature. Your changes will show up as made after signing.\n\nSave?' % t.name, parent=self.root):
             return False
         old = self.recovery_path(t)             # named after the file it was opened from
+        emptied, old_file = t.d.emptied, t.d.path
         if not self.attempt(lambda: t.d.save(path)):
             return False
-        try:
-            os.remove(old)
-        except OSError:
-            pass
+        self.drop_recovery(old)
+        if emptied:                             # the document starts afresh from what was saved
+            t.cache.clear()
+            t.thumbs.clear()
+            self.item_cache, self.frames, t.toc, self.toc_for = {}, {}, None, None
+            t.selected = t.text = t.item = t.field = None
+            self.changed(pages=True)
+            self.show_pane(self.pane)
         t.kept = None
         self.remember(t.d.path)
         self.draw_strip()
         self.app.update_title()
-        self.status('Saved %s.' % t.name)
+        self.status('Saved %s.%s' % (t.name, ' The version before blacking out is still in %s.' % os.path.basename(old_file)
+                                    if emptied and path and os.path.exists(old_file) and not same_file(old_file, t.d.path) else ''))
         return True
 
     def save_as(self):
@@ -989,7 +1037,7 @@ class Actions:
         if path and any(v is not t and same_file(path, v.d.path) for v in self.tabs):
             messagebox.showinfo(self.k.APP, 'That file is open in another tab. Choose another name.', parent=self.root)
             return False
-        if path and same_file(path, t.d.path):
+        if path and same_file(path, t.d.path) and not t.d.untitled:
             return self.save()
         return bool(path) and self.save(path)
 
@@ -1048,10 +1096,17 @@ class Actions:
             'READING\nThe wheel scrolls, Ctrl + wheel zooms, the middle button drags. The panel on the left has pages, bookmarks, comments and search (Ctrl+F).\n\n'
             'COMMENTING\nThe Comment tab marks text, writes, draws, stamps and signs. Click a comment to select it: drag to move it, drag its square to resize, '
             'Del to delete, double-click to edit. They are saved as standard PDF comments, so other PDF programs show them too.\n\n'
-            'FORMS\nClick a field and type. Tab goes to the next one.\n\n'
+            'FILLING IN FORMS\nClick a field and type. Tab goes to the next one. A red outline must be filled in. Click a signature field to sign it. Entries saves what was '
+            'typed as a table, fills the form from one, or makes a filled copy for each of its rows. Flat Copy is the version to send: its entries cannot be changed by accident.\n\n'
+            'MAKING FORMS\nFind Blanks on the Forms tab turns the underlines and boxes of a printed form into fields. Or pick a kind of field and click where it goes. '
+            'Edit Fields moves, resizes and renames them.\n\n'
+            'EDITING A PAGE\nEdit Content picks up the text, pictures and shapes already on the page. Click text twice to retype it, drag to move, Del to delete. Text is '
+            'edited a line at a time and does not flow to the next line.\n\n'
+            'TOOLS\nDistance and Area measure the ground on a georeferenced page, and use the scale you set on any other. Compare shows what changed between two '
+            'versions: red went, blue came. Mark what has to be blacked out, then Apply: the page becomes a picture, so there is nothing left under the black.\n\n'
             'PAGES\nDrag thumbnails to reorder them. Ctrl or Shift picks several. The Pages tab rotates, deletes, inserts, extracts, splits and combines.\n\n'
             'MAPS\nA georeferenced PDF opens in the map view. Document and Map at the top right switch between the two.\n\n'
-            'NOT INCLUDED\nChanging the original text of a page, reading text out of scans, blacking out text, and certificate signatures. '
+            'NOT INCLUDED\nReading or editing text in scans, and certificate signatures. '
             'A signature placed here is a picture of one.'), parent=self.root)
 
 
@@ -1233,7 +1288,7 @@ def make_dialogs(k):
                 self.fill(a + way)
 
         def add(self):
-            self.paths += filedialog.askopenfilenames(parent=self, filetypes=PDFS)
+            self.paths += filedialog.askopenfilenames(parent=self, filetypes=MIXED)
             self.fill(len(self.paths) - 1)
 
         def drop(self):

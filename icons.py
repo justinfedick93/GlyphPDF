@@ -201,6 +201,14 @@ def _share(p):
     p.arrow((50, 66), (50, 14), BLUE)
 
 
+def _pick(p):
+    for a, b in (((12, 14), (30, 14)), ((44, 14), (62, 14)), ((76, 14), (76, 30)), ((12, 28), (12, 46)),
+                 ((12, 60), (12, 76)), ((12, 76), (30, 76))):
+        p.line([a, b])
+    p.circle(38, 42, 9, fill=BLUE, outline=None)
+    p.arrow((68, 92), (68, 46), BLUE)
+
+
 def _pdf(p):
     p.line([(24, 10), (58, 10), (78, 30), (78, 90), (24, 90)], closed=True)
     p.line([(58, 10), (58, 30), (78, 30)], INK, 5)
@@ -275,7 +283,7 @@ DRAW = {
     'zoom_out': lambda p: _zoom(p, False), 'full': _full, 'width': _width, 'text': _text, 'gear': _gear,
     'select': _select, 'clear': _clear, 'create': _create, 'modify': _modify, 'table': _table,
     'trash': _trash, 'undo': _undo, 'redo': lambda p: _undo(p, True), 'snap': _snap, 'pin': _pin,
-    'share': _share, 'globe': _globe, 'pdf': _pdf, 'check': _check, 'thismap': _thismap, 'list': _list, 'restore': _restore, 'library': _library,
+    'share': _share, 'globe': _globe, 'pdf': _pdf, 'pick': _pick, 'check': _check, 'thismap': _thismap, 'list': _list, 'restore': _restore, 'library': _library,
     'layers': _layers, 'update': _update, 'help': _help, 'back': _back, 'fwd': _fwd,
 }
 _cache = {}

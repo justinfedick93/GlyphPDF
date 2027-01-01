@@ -13,7 +13,7 @@ WHAT IT DOES
 - Keeps every markup in a shape library by its position on the ground, so it
   shows on every georeferenced map that overlaps it.
 - Imports shapefiles, KML/KMZ and other GlyphPDF libraries.
-- Exports one ZIP for the office: a GeoPackage per geodatabase (exact field
+- Exports one ZIP for the office: a GeoPackage per attached database (exact field
   names), shapefiles, a KMZ, and the markups as a small library to merge.
 
 THE SHAPE LIBRARY
@@ -133,8 +133,14 @@ the type) > Database, for example
 Every output table carries all the fields of the real feature class, in order, so
 loading is an Append with matching names: add the .gpkg in ArcMap 10.2.2+ or
 ArcGIS Pro and Append each table into the feature class of the same name. The
-GeoPackage was checked with GDAL, not ArcGIS. The shapefiles are the fallback;
+GeoPackage was checked with GDAL, not ArcGIS. Exports never show a database's own name:
+they are Logging Plan 1, Logging Plan 2 and so on, in the order of the feature list. The shapefiles are the fallback;
 their field names stop at 10 characters and the export README lists each one.
+
+SELECT EXPORT
+Share > Select Export sends only part of a map. Click markups to add or remove them, or
+drag a box to add everything it touches, then Export ZIP or Export KMZ in the bar at the
+top of the map. Esc or Done finishes.
 
 SAVING MARKUPS INTO THE PDF
 Share > Save PDF writes a copy with the visible markups drawn in, in the legend

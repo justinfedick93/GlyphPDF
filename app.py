@@ -32,7 +32,7 @@ import tour
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.10.0'
+VERSION = '1.11.0'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -116,6 +116,19 @@ def make_button(parent, label, action, emphasis=False, **kw):
     b.bind('<Enter>', lambda e: b.cget('bg') == idle and b.config(bg=hover))
     b.bind('<Leave>', lambda e: b.cget('bg') == hover and b.config(bg=idle))
     return b
+
+
+def segment_in_box(p, q, x0, y0, x1, y1):
+    """True when any part of the segment p-q is inside the box."""
+    lo, hi = 0.0, 1.0
+    for a, d, low, high in ((p[0], q[0] - p[0], x0, x1), (p[1], q[1] - p[1], y0, y1)):
+        if abs(d) < 1e-12:
+            if not low <= a <= high:
+                return False
+            continue
+        t, u = sorted(((low - a) / d, (high - a) / d))
+        lo, hi = max(lo, t), min(hi, u)
+    return lo <= hi
 
 
 def dist_to_segment(px, py, ax, ay, bx, by):
@@ -1198,7 +1211,7 @@ class ProjectDialog(Dialog):
 
 
 class ExportDialog(Dialog):
-    """What to export, and for which database."""
+    """Which markups to export."""
 
     def __init__(self, parent, app, counts, title):
         super().__init__(parent, title)
@@ -1214,21 +1227,12 @@ class ExportDialog(Dialog):
             tk.Radiobutton(b, text='%s   (%d)' % (texts[key], counts[key]), value=key, variable=self.scope,
                            state='normal' if counts[key] else 'disabled', bg=BG, fg='#3b424a', selectcolor='#ffffff',
                            activebackground=BG, activeforeground=TEXT, font=(FONT, 10)).pack(anchor='w')
-        names = [d['name'] for d in app.schema.get('databases') or []]
-        self.db = tk.StringVar(value=app.export_db if app.export_db in names else 'All')
-        if names:
-            row = tk.Frame(b, bg=BG)
-            row.pack(anchor='w', pady=(12, 0))
-            self.label(row, 'Database').pack(side='left', padx=(0, 10))
-            ttk.Combobox(row, textvariable=self.db, values=['All'] + names, state='readonly', width=24).pack(side='left')
         self.app = app
         self.ok_cancel('Continue')
         self.bind('<Return>', lambda e: self.ok())
 
     def ok(self):
-        db = None if self.db.get() == 'All' else self.db.get()
-        self.app.export_db = db
-        self.result = (self.scope.get(), db)
+        self.result = self.scope.get()
         self.destroy()
 
 
@@ -1380,7 +1384,7 @@ class InventoryDialog(Dialog):
             messagebox.showinfo(APP, 'None of those markups are georeferenced, so there is nothing to export.', parent=self)
             return
         what = 'inventory selection: ' + ', '.join(self.tree.item(i, 'text').strip() for i in self.tree.selection())[:300]
-        self.app.write_zip(feats, kept, loose, self.selected_name(), what, self.app.export_db, parent=self)
+        self.app.write_zip(feats, kept, loose, self.selected_name(), what, parent=self)
 
     def save_selected(self):
         ids = self.need_selection()
@@ -1581,16 +1585,6 @@ class Glyph:
     def schema(self, value):
         self.lib.schema = value
 
-    @property
-    def export_db(self):
-        return self.lib.data.get('export_db')
-
-    @export_db.setter
-    def export_db(self, value):
-        if self.lib.data.get('export_db') != value:
-            self.lib.data['export_db'] = value
-            self.lib.dirty = True
-
     # ------------------------------------------------------------------ UI
     def build_ui(self):
         root = self.root
@@ -1639,6 +1633,7 @@ class Glyph:
         exp = tk.Menu(m, tearoff=0)
         exp.add_command(label='Share export (ZIP)…', accelerator='Ctrl+E', command=self.share_zip)
         exp.add_command(label='KMZ only…', command=self.export_kmz)
+        exp.add_command(label='Select on the map…', command=self.pick_export)
         exp.add_command(label='PDF with the markups in it…', command=self.save_pdf)
         m.add_cascade(label='Export', menu=exp)
         m.add_separator()
@@ -1793,6 +1788,7 @@ class Glyph:
         rbtn(g, 'pdf', 'Save PDF', self.save_pdf)
         rbtn(g, 'check', 'Check Markups', self.check_markups)
         rbtn(g, 'globe', 'KMZ', self.export_kmz)
+        self.pick_btn = rbtn(g, 'pick', 'Select Export', self.pick_export)
         g = group(t, 'Library')
         rbtn(g, 'list', 'Inventory', self.show_inventory)
         rbtn(g, 'restore', 'Restore Backup', self.restore_backup)
@@ -1868,6 +1864,17 @@ class Glyph:
         self.move_from = None
 
         self.canvas = tk.Canvas(self.main, bg=CANVAS, highlightthickness=0, cursor='fleur')
+        self.picked, self.pick_from = set(), None
+        self.pick_bar = tk.Frame(self.canvas, bg=PANEL, highlightthickness=1, highlightbackground=ACCENT, padx=10, pady=6)
+        self.pick_label = tk.Label(self.pick_bar, bg=PANEL, fg=TEXT, font=semi(10), anchor='w')
+        self.pick_label.pack(side='left', padx=(0, 8))
+        self.pick_needs = []
+        for text, command in (('Export ZIP', self.pick_zip), ('Export KMZ', self.pick_kmz), ('Clear', self.pick_clear),
+                              ('Done', lambda: self.set_mode('pan'))):
+            b = ttk.Button(self.pick_bar, text=text, command=command)
+            b.pack(side='left', padx=(4, 0))
+            if text != 'Done':
+                self.pick_needs.append(b)
         self.canvas.pack(side='left', fill='both', expand=True)
         c = self.canvas
         c.bind('<Configure>', self.on_resize)
@@ -2234,6 +2241,8 @@ class Glyph:
                     text = '%s  —  %s' % (lyr['name'].upper(), text)
             elif self.mode == 'text':
                 text = 'Drag a box around text on the PDF to copy it to the clipboard.'
+            elif self.mode == 'pick':
+                text = 'Click markups to add or remove them, or drag a box around them.   Enter exports.   Esc to finish.'
             elif self.mode == 'select':
                 text = 'Click a markup to select it.   Drag it to move it, drag its squares to reshape it.   Del deletes.'
             else:
@@ -2511,6 +2520,8 @@ class Glyph:
         self.features, self.view_sig, self.view_pts = [], {}, {}
         self.undo_stack, self.redo_stack = [], []
         self.selected = self.draft = None
+        if self.mode == 'pick':
+            self.root.after_idle(self.pick_changed)     # forget picks that are not on this page
         if not self.doc:
             return
         refs = self.page_georefs()
@@ -3040,7 +3051,7 @@ class Glyph:
         choice = self.choose_export('Share export')
         if not choice:
             return
-        scope, database = choice
+        scope = choice
         feats, ids, loose = self.export_set(scope)
         if not feats:
             messagebox.showinfo(APP, 'Nothing matches that choice.', parent=self.root)
@@ -3050,7 +3061,7 @@ class Glyph:
         name = self.project_name() if scope != 'all' else (self.lib.data.get('name') or 'GlyphPDF')
         what = {'map': 'markups on the map ' + os.path.basename(self.pdf_path or ''),
                 'block': 'markups for block ' + self.block, 'all': 'the whole library'}[scope]
-        self.write_zip(feats, ids, loose, name, what, database)
+        self.write_zip(feats, ids, loose, name, what)
 
     def review(self, feats, action='Send anyway'):
         """Show what looks unfinished. True to carry on."""
@@ -3100,7 +3111,81 @@ class Glyph:
             kept.append(fid)
         return out, kept, loose
 
-    def write_zip(self, feats, ids, loose, name, what, database, parent=None):
+    # ---- export only what is picked on the map
+    def pick_export(self):
+        """Pick markups on the map by clicking or boxing them, then export just those."""
+        if self.mode == 'pick':
+            self.set_mode('pan')
+            return
+        self.finish_draft()
+        if not self.doc:
+            messagebox.showinfo(APP, 'Open a PDF first.', parent=self.root)
+            return
+        self.apply_attr_pane()
+        start = {self.selected} if self.selected else set()
+        self.set_mode('pick')
+        self.picked = start
+        self.pick_changed()
+
+    def pick_changed(self):
+        self.picked &= {f['id'] for f in self.features}
+        n = len(self.picked)
+        self.pick_label.config(text='%d markup%s selected' % (n, '' if n == 1 else 's') if n else
+                               'Click or box markups')
+        for b in self.pick_needs:
+            b.config(state='normal' if n else 'disabled')
+        self.redraw()
+
+    def pick_clear(self):
+        self.picked = set()
+        self.pick_changed()
+
+    def pick_box(self, a, b):
+        """Add every visible markup that touches the box."""
+        x0, x1, y0, y1 = min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1])
+        layers = {l['id']: l for l in self.schema['layers']}
+        for f in self.features:
+            if f['page'] != self.page_index or f['layer'] not in layers or not self.shown(f):
+                continue
+            xy = [self.p2s(*p) for p in f['pts']]
+            if layers[f['layer']]['geometry'] == 'polygon':
+                xy.append(xy[0])
+            if any(segment_in_box(p, q, x0, y0, x1, y1) for p, q in zip(xy, xy[1:] or xy)):
+                self.picked.add(f['id'])
+
+    def picked_features(self):
+        """(features, ids, number left out) for the picked markups, or None after saying why not."""
+        self.apply_attr_pane()
+        self.flush_view()
+        self.pick_changed()
+        if not self.picked:
+            messagebox.showinfo(APP, 'Select some markups first: click them, or drag a box around them.', parent=self.root)
+            return None
+        feats, ids, loose = self.records_to_features([f['id'] for f in self.features if f['id'] in self.picked])
+        if not feats:
+            messagebox.showinfo(APP, 'This map is not georeferenced, so these markups cannot be exported.\n\nAdd control '
+                                'points under Map > Map Settings first.', parent=self.root)
+            return None
+        return feats, ids, loose
+
+    def pick_zip(self):
+        got = self.picked_features()
+        if got and self.review(got[0]):
+            self.write_zip(*got, self.project_name() + '_selected',
+                           'selected markups on the map ' + os.path.basename(self.pdf_path or ''))
+
+    def pick_kmz(self):
+        got = self.picked_features()
+        if got:
+            self.write_kmz(got[0], self.project_name() + '_selected')
+
+    def package(self, ids, name):
+        """The markups as a library to send along, without the office database setup."""
+        out = self.lib.subset(ids, name)
+        out.data['schema'] = sch.without_databases(out.data['schema'])
+        return out
+
+    def write_zip(self, feats, ids, loose, name, what, parent=None):
         parent = parent or self.root
         zone = self.export_zone(feats)
         zip_path = filedialog.asksaveasfilename(
@@ -3117,8 +3202,8 @@ class Glyph:
             kmz = os.path.join(os.path.dirname(zip_path), '.%s.kmz.tmp' % name)
             interchange.write_kmz(kmz, name, self.schema['layers'], feats, self.label_for)
             summary, total, skipped = export.export_zip(
-                zip_path, name, self.lib.subset(ids, name).to_text(), self.schema, feats,
-                lambda page, lon, lat: tm.fwd(lon, lat), zone, self.pvals, self.block, notes, database,
+                zip_path, name, self.package(ids, name).to_text(), self.schema, feats,
+                lambda page, lon, lat: tm.fwd(lon, lat), zone, self.pvals, self.block, notes,
                 extra_files=[(kmz, name + '.kmz')])
         except Exception as exc:
             messagebox.showerror(APP, 'Could not create the ZIP.\n\n%s' % exc, parent=parent)
@@ -3139,10 +3224,11 @@ class Glyph:
         choice = self.choose_export('Export KMZ')
         if not choice:
             return
-        feats, ids, loose = self.export_set(choice[0])
-        if not feats:
-            return
-        name = self.project_name() if choice[0] != 'all' else (self.lib.data.get('name') or 'GlyphPDF')
+        feats = self.export_set(choice)[0]
+        if feats:
+            self.write_kmz(feats, self.project_name() if choice != 'all' else (self.lib.data.get('name') or 'GlyphPDF'))
+
+    def write_kmz(self, feats, name):
         path = filedialog.asksaveasfilename(parent=self.root, initialdir=self.start_dir(), defaultextension='.kmz',
                                             initialfile=name + '.kmz', filetypes=[('KMZ file', '*.kmz')])
         if not path:
@@ -3784,7 +3870,7 @@ class Glyph:
                         max(p[1] for p in pts) < -pad or min(p[1] for p in pts) > h + pad:
                     continue
                 lyr = layers[f['layer']]
-                painter.feature(lyr, pts, self.label_for(f, lyr), f['id'] == self.selected)
+                painter.feature(lyr, pts, self.label_for(f, lyr), f['id'] == self.selected or f['id'] in self.picked)
             over = painter.result()
             img = base.copy()
             img.paste(over, (0, 0), over)
@@ -4042,8 +4128,14 @@ class Glyph:
             self.palette.selection_remove(self.palette.selection())
         if mode != 'select':
             self.selected = None
+        self.pick_btn.config(bg=BTN_ON if mode == 'pick' else PANEL)
+        self.picked, self.pick_from = set(), None
+        if mode == 'pick':
+            self.pick_bar.place(relx=0.5, y=12, anchor='n')
+        else:
+            self.pick_bar.place_forget()
         self.drawn = None
-        self.canvas.config(cursor={'pan': 'fleur', 'select': 'arrow', 'text': 'xterm'}.get(mode, 'crosshair'))
+        self.canvas.config(cursor={'pan': 'fleur', 'select': 'arrow', 'pick': 'arrow', 'text': 'xterm'}.get(mode, 'crosshair'))
         self.set_status()
         self.redraw()
 
@@ -4051,7 +4143,7 @@ class Glyph:
         if down != self.space:
             self.space = down
             self.canvas.config(cursor='fleur' if down else
-                               {'pan': 'fleur', 'select': 'arrow'}.get(self.mode, 'crosshair'))
+                               {'pan': 'fleur', 'select': 'arrow', 'pick': 'arrow'}.get(self.mode, 'crosshair'))
 
     def ask_attrs(self, lyr, attrs, title=None):
         """Returns the attribute dict, or None if the user cancelled."""
@@ -4127,6 +4219,9 @@ class Glyph:
         if self.mode == 'text':
             self.text_from = (e.x, e.y)
             return
+        if self.mode == 'pick':
+            self.pick_from = (e.x, e.y)
+            return
         if self.mode == 'select':
             sel = self.selected_feature()
             if sel:
@@ -4188,6 +4283,10 @@ class Glyph:
             self.canvas.delete('draft')
             self.canvas.create_rectangle(self.text_from[0], self.text_from[1], e.x, e.y, outline=ACCENT,
                                          fill='#0b6bcb', stipple='gray25', tags='draft')
+        elif self.mode == 'pick' and self.pick_from:
+            self.canvas.delete('draft')
+            self.canvas.create_rectangle(self.pick_from[0], self.pick_from[1], e.x, e.y, outline=ACCENT, width=2,
+                                         dash=(5, 3), tags='draft')
         elif self.move_from and self.mode == 'select' and self.selected_feature():
             x0, y0, start, moved = self.move_from
             if moved or math.hypot(e.x - x0, e.y - y0) > 5:
@@ -4234,6 +4333,17 @@ class Glyph:
             self.text_from = None
             self.canvas.delete('draft')
             return
+        if self.mode == 'pick' and self.pick_from:
+            a, self.pick_from = self.pick_from, None
+            self.canvas.delete('draft')
+            if math.hypot(e.x - a[0], e.y - a[1]) > 5:
+                self.pick_box(a, (e.x, e.y))
+            else:
+                hit = self.pick(e.x, e.y)
+                if hit:
+                    self.picked ^= {hit['id']}
+            self.pick_changed()
+            return
         if self.move_from:
             moved = self.move_from[3]
             self.move_from = None
@@ -4275,6 +4385,8 @@ class Glyph:
             self.on_press(e)     # two quick clicks are two clicks, not a "finish"
         elif self.mode == 'draw' and self.draft and lyr:
             self.finish_draft()
+        elif self.mode == 'pick':
+            pass                 # the first click already chose it
         elif self.mode != 'select':
             self.on_press(e)
         elif self.mode == 'select':
@@ -4339,7 +4451,7 @@ class Glyph:
             self.draft = None
             self.redraw()
             self.set_status()
-        elif self.mode in ('draw', 'gcp'):
+        elif self.mode in ('draw', 'gcp', 'pick'):
             self.set_mode('pan')
         elif self.selected:
             self.selected = None
@@ -4349,6 +4461,8 @@ class Glyph:
         if self.mode == 'draw' and self.draft:
             self.finish_draft()
             self.set_status()
+        elif self.mode == 'pick':
+            self.pick_zip()
         elif self.mode == 'select':
             self.edit_selected()
 

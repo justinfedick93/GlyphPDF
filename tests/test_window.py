@@ -1,4 +1,5 @@
 """Drive the real window: draw, fill in, check, save a PDF, walk through the tour."""
+import json
 import os
 import shutil
 import tempfile
@@ -6,6 +7,7 @@ import time
 import tkinter as tk
 import types
 import unittest
+import zipfile
 
 import maps
 
@@ -104,6 +106,38 @@ class Window(unittest.TestCase):
         self.assertEqual(len(self.app.features), n - 1)
         self.app.toggle_this_map()
         self.assertEqual(len(self.app.features), n)
+
+    def drag(self, a, b):
+        at = [types.SimpleNamespace(x=x, y=y) for x, y in (self.app.p2s(*a), self.app.p2s(*b))]
+        self.app.on_press(at[0])
+        self.app.on_drag(at[1])
+        self.app.on_release(at[1])
+        self.pump()
+
+    def test_35_select_export(self):
+        a = self.app
+        one, two = self.draw('Den', (700, 500)), self.draw('Den', (740, 500))
+        self.draw('Falling Corner', (900, 600))
+        a.pick_export()
+        self.assertEqual(a.mode, 'pick')
+        self.drag((690, 490), (750, 510))
+        self.assertEqual(a.picked, {one['id'], two['id']})
+        self.drag((740, 500), (740, 500))                              # a click takes it out again
+        self.assertEqual(a.picked, {one['id']})
+        where = [list(p) for p in one['pts']]
+        target = os.path.join(HOME, 'picked.zip')
+        program.filedialog.asksaveasfilename = lambda **k: target
+        program.ReviewDialog.run = lambda dlg, focus=None: (dlg.destroy(), True)[1]
+        a.pick_zip()
+        with zipfile.ZipFile(target) as z:
+            sent = json.loads(json.loads(z.read(next(n for n in z.namelist() if n.endswith('.glyphlib'))))['payload'])
+        self.assertEqual(set(sent['features']), {one['id']})
+        target = os.path.join(HOME, 'picked.kmz')
+        a.pick_kmz()
+        self.assertTrue(os.path.exists(target))
+        self.assertEqual([list(p) for p in next(f for f in a.features if f['id'] == one['id'])['pts']], where)
+        a.on_escape()
+        self.assertEqual((a.mode, a.picked), ('pan', set()))
 
     def test_4_walkthrough(self):
         self.app.start_tour()

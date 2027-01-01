@@ -26,7 +26,8 @@ UninstallDisplayName=Glyph
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+CloseApplications=force
+SetupMutex=GlyphSetupRunning
 RestartApplications=no
 
 [Tasks]
@@ -56,18 +57,23 @@ begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
 
-{ Glyph starts this installer as it closes. Windows can hold Glyph.exe for a few
-  seconds after that, so wait until it can be written (20 seconds at most). }
+{ Any Glyph window still open is asked to close, as if its X were clicked, so it
+  saves first. Windows can hold Glyph.exe for a few seconds after that, so wait
+  until it can be written (20 seconds at most). CloseApplications=force is the
+  last resort for a copy that never answers. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Exe: String;
   Tries: Integer;
+  Code: Integer;
   Stream: TFileStream;
   Released: Boolean;
 begin
   Result := '';
   Exe := ExpandConstant('{app}\Glyph.exe');
   Released := not FileExists(Exe);
+  if not Released then
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM Glyph.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Tries := 0;
   while (not Released) and (Tries < 40) do
   begin

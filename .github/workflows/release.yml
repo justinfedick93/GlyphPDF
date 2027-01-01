@@ -73,7 +73,10 @@ jobs:
             $p = Start-Process dist\Glyph_Setup.exe -ArgumentList $options -PassThru
             $null = $p.Handle
             $p.WaitForExit()
-            if ($p.ExitCode -ne 0) { throw "The installer returned $($p.ExitCode)." }
+            if ($p.ExitCode -ne 0) {
+              Get-Content "$env:TEMP\setup.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
+              throw "The installer returned $($p.ExitCode)."
+            }
           }
           $exe = "$env:ProgramFiles\Glyph\Glyph.exe"
           Run-Setup '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
@@ -82,11 +85,12 @@ jobs:
           Start-Sleep 20
           $before = @(Get-Process Glyph -ErrorAction SilentlyContinue).Id
           if (-not $before) { throw "The installed Glyph did not stay open." }
-          Run-Setup '/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/RELAUNCH=1'
+          Run-Setup '/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/RELAUNCH=1',"/LOG=$env:TEMP\setup.log"
           Start-Sleep 20
           $after = @(Get-Process Glyph -ErrorAction SilentlyContinue).Id
           if (-not $after) { throw "Glyph did not start again after the update." }
           if ($after | Where-Object { $before -contains $_ }) { throw "The old Glyph was still running after the update." }
+          if (Select-String -Path "$env:TEMP\setup.log" -Pattern 'Force|RmShutdown' -Quiet) { Select-String -Path "$env:TEMP\setup.log" -Pattern 'Force|RmShutdown' }
           Get-Process Glyph | Stop-Process -Force
           Write-Host "Installed, updated and restarted from $exe"
 

@@ -16,8 +16,7 @@ STEPS = (
      'Point: one click.\nLine or area: click each corner, then double-click to finish.\n'
      'Slope arrow: drag a short line pointing downhill.\n\nScroll to zoom. Ctrl+Z undoes.'),
     ('Edit', 'attr_pane', 'Fill in the details',
-     'Whatever you just drew shows here. Type the slope percent, corner number or name, now or later. '
-     'For a slope arrow, lidar can suggest the percent.'),
+     'Whatever you just drew shows here. Type the slope percent, corner number or name, now or later.'),
     ('Map', 'This Map Only', 'Other people\'s markups',
      'Markups from other maps show up where they overlap. This button hides them and brings them back.'),
     ('Share', 'Share Export', 'Send your work',

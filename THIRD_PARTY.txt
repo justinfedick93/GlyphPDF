@@ -12,9 +12,3 @@ PyInstaller bootloader  GPL 2.0 with an exception that allows any program to be 
 Inno Setup              Inno Setup License (installer only)
 
 The full licence texts are at the addresses above and inside each project's source.
-
-Terrain used for slope suggestions: High Resolution Digital Elevation Model Mosaic,
-Natural Resources Canada. Contains information licensed under the Open Government
-Licence - Canada.
-LidarBC Open LiDAR Data Portal, Province of British Columbia. Contains information
-licensed under the Open Government Licence - British Columbia.

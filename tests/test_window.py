@@ -14,7 +14,6 @@ for key in ('LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME'):
     os.environ[key] = HOME
 
 import app as program
-import lidar
 import pdfdoc
 import pdfsave
 import tour
@@ -65,20 +64,13 @@ class Window(unittest.TestCase):
         self.pump()
         return a.features[-1]
 
-    def test_1_draw_fill_in_and_suggest(self):
+    def test_1_draw_and_fill_in(self):
         f = self.draw('Slope Arrow', (400, 300), (420, 300))
-        real = lidar.slope_at
-        lidar.slope_at = lambda lon, lat, folder=None: {'percent': 47.2, 'downhill': 180.0, 'rough': 0.2, 'a': 0.0, 'b': 0.472}
-        try:
-            self.app.ask_lidar(f['id'])
-            self.pump(0.6)
-        finally:
-            lidar.slope_at = real
-        self.assertEqual(f['attrs']['SLOPE'], '')                       # only suggested so far
-        self.app.use_lidar(f['id'], 47, 180.0)
+        self.assertEqual(f['attrs']['SLOPE'], '')
+        self.app.attr_vars['SLOPE'].set('47')
+        self.app.apply_attr_pane()
         f = next(x for x in self.app.features if x['id'] == f['id'])
         self.assertEqual(f['attrs']['SLOPE'], '47')
-        self.assertAlmostEqual(self.app.arrow_azimuth(f), 180, delta=0.3)
         self.app.undo()
         self.assertEqual(next(x for x in self.app.features if x['id'] == f['id'])['attrs']['SLOPE'], '')
 

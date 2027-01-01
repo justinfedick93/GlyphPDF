@@ -22,7 +22,6 @@ import geo
 import icons
 import interchange
 import library
-import lidar
 import listbuild
 import pdfdoc
 import pdfsave
@@ -2021,9 +2020,6 @@ class Glyph:
                 var = tk.StringVar(value=current)
                 entry(var)
             self.attr_vars[fld['name']] = var
-        self.lidar_box = None
-        if lyr['geometry'] == 'slope' and lyr['fields'] and self.page_georefs():
-            self.build_lidar(b, f)
         details = bool(self.settings.get('pane_details'))
         if not lyr['fields'] and not details:
             tk.Label(b, text='Nothing to fill in for this feature.', bg=PANEL2, fg=MUTED, font=(FONT, 9),
@@ -2056,91 +2052,6 @@ class Glyph:
         self.attr_err.pack(fill='x', pady=(6, 0))
         make_button(b, 'Delete this markup', lambda: self.delete_selected(self.pane_feature()), padx=10, pady=5).pack(anchor='w', padx=12, pady=(8, 0))
         self.update_attr_info(f)
-
-    # ----- slope suggested by lidar
-    def build_lidar(self, parent, f):
-        self.lidar_box = tk.Frame(parent, bg=PANEL2)
-        self.lidar_box.pack(fill='x', padx=12, pady=(4, 0))
-        if self.settings.get('lidar_auto'):
-            self.ask_lidar(f['id'])
-        else:
-            make_button(self.lidar_box, 'Suggest from lidar', lambda: self.ask_lidar(f['id'])).pack(anchor='w')
-
-    def lidar_say(self, text, colour=MUTED):
-        for w in self.lidar_box.winfo_children():
-            w.destroy()
-        tk.Label(self.lidar_box, text=text, bg=PANEL2, fg=colour, font=(FONT, 9), justify='left', anchor='w',
-                 wraplength=250).pack(fill='x')
-
-    def ask_lidar(self, fid):
-        f = next((x for x in self.features if x['id'] == fid), None)
-        if not f or self.lidar_box is None:
-            return
-        mx, my = (f['pts'][0][0] + f['pts'][-1][0]) / 2, (f['pts'][0][1] + f['pts'][-1][1]) / 2
-        g = geo.pick_georef(self.page_georefs(), mx, my)
-        lon, lat = g.to_lonlat(mx, my)
-        self.lidar_say('Looking up the ground here…')
-        box = self.lidar_box
-
-        def done(found, err):
-            if self.lidar_box is box and box.winfo_exists():        # still looking at the same arrow
-                if err:
-                    self.lidar_say(err)
-                else:
-                    self.show_lidar(fid, found)
-        folder = self.settings.get('terrain_folder') or None
-        self.in_background(lambda: lidar.slope_at(lon, lat, folder), done)
-
-    def arrow_azimuth(self, f):
-        a, b = (self.to_utm(self.page_index, *p) for p in (f['pts'][0], f['pts'][-1]))
-        return export.azimuth(a[0], a[1], b[0], b[1]) if a and b else None
-
-    def show_lidar(self, fid, found):
-        f = next((x for x in self.features if x['id'] == fid), None)
-        if not f:
-            return
-        azimuth = self.arrow_azimuth(f)
-        steepest, down = int(round(found['percent'])), int(round(found['downhill'])) % 360
-        text = 'Lidar: %d%%, falling toward %d°' % (steepest, down)
-        along = None
-        if azimuth is not None and steepest >= 3:
-            along = lidar.slope_along(found, azimuth)
-            if abs(along) < found['percent'] * 0.94:
-                text += '\nAlong your arrow: %d%%' % round(abs(along))
-            if along > 0.34 * found['percent']:
-                text += '\nYour arrow points uphill.'
-        if found['rough'] > 1.2:
-            text += '\nThe ground is uneven here, so check it.'
-        self.lidar_say(text, '#3b424a')
-        row = tk.Frame(self.lidar_box, bg=PANEL2)
-        row.pack(anchor='w', pady=(4, 2))
-        make_button(row, 'Use %d%%' % steepest, lambda: self.use_lidar(fid, steepest), padx=9, pady=4).pack(side='left')
-        if azimuth is not None and steepest >= 3 and abs((azimuth - down + 180) % 360 - 180) > 5:
-            make_button(row, 'Use and turn arrow', lambda: self.use_lidar(fid, steepest, found['downhill']),
-                        padx=9, pady=4).pack(side='left', padx=(6, 0))
-        tk.Label(self.lidar_box, text='A suggestion over about 25 m, not a survey.\nFrom ' + found.get('source', 'lidar') + '.', bg=PANEL2, fg=MUTED,
-                 font=(FONT, 8), justify='left', anchor='w', wraplength=250).pack(fill='x')
-
-    def use_lidar(self, fid, percent, turn=None):
-        f = next((x for x in self.features if x['id'] == fid), None)
-        lyr = self.layer(f['layer']) if f else None
-        if not lyr or not lyr['fields']:
-            return
-        self.apply_attr_pane()
-        self.checkpoint()
-        f['attrs'][lyr['fields'][0]['name']] = str(percent)
-        if turn is not None:
-            mid = sch.slope_anchor([f['pts'][0], f['pts'][-1]], lyr)
-            g = geo.pick_georef(self.page_georefs(), *mid)
-            zone = geo.utm(self.effective_zone())
-            e, n = zone.fwd(*g.to_lonlat(*mid))
-            t = math.radians(turn)
-            tip = g.from_lonlat(*zone.inv(e + 20 * math.sin(t), n + 20 * math.cos(t)))
-            new = sch.slope_points(mid, (tip[0] - mid[0], tip[1] - mid[1]), lyr)
-            if new:
-                f['pts'] = new
-        self.refresh_attr_pane(force=True)
-        self.redraw()
 
     def update_attr_info(self, f):
         if not f or self.attr_info is None:
@@ -3343,26 +3254,6 @@ class Glyph:
         dlg.label(b, 'Drawing', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
         check(snap, 'Snap to existing vertices', 'New points jump onto a nearby corner of another markup.')
         dlg.label(b, 'Updates', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
-        look = tk.BooleanVar(value=bool(self.settings.get('lidar_auto')))
-        check(look, 'Look up lidar slope for every arrow',
-              'Shows a suggestion when an arrow is drawn or selected; you still choose it.\n'
-              'Where your own files have no terrain, its position is sent to the federal and BC lidar services.')
-        row = tk.Frame(b, bg=BG)
-        row.pack(anchor='w', pady=(0, 10))
-        dlg.label(row, 'Your own terrain files').pack(side='left', padx=(0, 10))
-        folder = tk.StringVar(value=self.settings.get('terrain_folder', ''))
-        dlg.entry(row, folder, 34).pack(side='left', ipady=3)
-
-        def choose():
-            picked = filedialog.askdirectory(parent=dlg, title='Folder of bare-earth GeoTIFF files', mustexist=True)
-            if picked:
-                folder.set(os.path.normpath(picked))
-                good, bad = lidar.own_files(folder.get())
-                note.config(text='%d terrain file%s ready.%s' % (len(good), '' if len(good) == 1 else 's',
-                                                                 ' %d cannot be read.' % bad if bad else ''))
-        make_button(row, 'Choose…', choose).pack(side='left', padx=(6, 0))
-        note = dlg.label(b, 'Bare-earth elevation GeoTIFFs (UTM or BC Albers), used before any public lidar.', fg=MUTED, font=(FONT, 9))
-        note.pack(anchor='w', pady=(0, 10))
         check(auto, 'Update automatically',
               'On: new versions download in the background and install when you close GlyphPDF.\n'
               'Windows asks for administrator approval. Off: GlyphPDF asks before downloading.')
@@ -3379,8 +3270,6 @@ class Glyph:
             self.settings['pane_details'] = bool(full.get())
             self.settings['snap'] = bool(snap.get())
             self.settings['auto_update'] = bool(auto.get())
-            self.settings['lidar_auto'] = bool(look.get())
-            self.settings['terrain_folder'] = folder.get().strip()
             self.settings['update_every'] = next(k for k, v in self.EVERY_NAMES.items() if v == every.get())
             self.settings.pop('check_updates', None)        # replaced by the two settings above
             self.settings['update_url'] = url.get().strip()

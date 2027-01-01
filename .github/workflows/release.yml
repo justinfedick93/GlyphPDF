@@ -52,12 +52,6 @@ jobs:
           python -m unittest discover -s tests -v
           if ($LASTEXITCODE -ne 0) { throw "The tests failed." }
 
-      - name: Try the lidar service
-        if: steps.version.outputs.exists == 'false'
-        continue-on-error: true
-        timeout-minutes: 5
-        run: python tests/live_lidar.py
-
       - name: Build GlyphPDF.exe
         if: steps.version.outputs.exists == 'false'
         shell: bash

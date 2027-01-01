@@ -153,16 +153,6 @@ an unlikely percent, missing block names, missing or repeated corner and landing
 numbers, outlines that cross themselves and markups drawn twice. Show on map jumps to
 one. You can always send anyway. Share > Check Markups runs it at any time.
 
-SLOPE FROM LIDAR
-Select a slope arrow and choose Suggest from lidar. GlyphPDF fits the bare-earth
-ground over about 25 m and offers the steepest percent and its direction. Nothing is
-filled in until you choose it, and where there is no lidar it says so.
-It looks first in your own terrain files (Preferences: a folder of bare-earth
-GeoTIFFs in NAD83 UTM, BC Albers or Canada Atlas), then in the public lidar of Natural
-Resources Canada, then LidarBC. Public lidar needs internet and covers only part of
-BC; the arrow's position is sent to those services. Preferences can look it up for
-every arrow.
-
 IMPORTING
 Shapefile (needs its .prj; NAD83/WGS84 UTM, BC Albers or lon/lat), KML, KMZ.
 Shapes are matched to feature types: a shapefile named after a feature class
@@ -223,8 +213,8 @@ updater.py      update check + install  make_release.py writes latest.json
 installer.iss   Inno Setup script for GlyphPDF_Setup.exe
 default_list.py  built-in feature list  listbuild.py  lists from a database or CSV
 pdfdoc.py       opens, draws and reads PDFs     pdfsave.py   PDF copies with markups
-lidar.py        slope from terrain data         checks.py    look-over before sending
-tour.py         first-run walkthrough           THIRD_PARTY.txt  licences
+checks.py       look-over before sending        tour.py      first-run walkthrough
+THIRD_PARTY.txt licences
 sourcedb.py     geodatabase / GeoPackage structure reader (read only)
 
 TESTED

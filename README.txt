@@ -59,7 +59,7 @@ group heading to hide or show it. Select a markup and press M to keep it on
 this map only. Deleting a markup removes it from the library, on every map.
 A PDF with no georeferencing can still be marked up; those markups stay with
 that PDF and are left out of exports (or add control points under
-Setup > Map settings).
+Setup menu > Georeferencing).
 
 LAYOUT
 Laid out like a desktop GIS, in a light theme: a ribbon with Map, Edit, Share
@@ -99,8 +99,11 @@ Click a feature in the list, then draw.
                       size of the ones printed on the plan. Its angle is
                       0 = north, 90 = east, clockwise, from UTM grid north.
      Line / polygon   click each corner; double-click, Enter or right-click ends
-Block, CP, Licence and FDU are asked once per map (Setup > Map settings) and
-stamped on every markup drawn on it.
+The only question Glyph asks is the block name, once per map. A markup just
+drawn shows in the Attributes pane, where its own fields (Slope %, FC number...)
+can be filled in then or later. The block name is stamped on every markup drawn
+on the map; change it under Map Settings. Licence, CP and FDU are not asked and
+export blank unless typed per markup in the full attribute table (Preferences).
 
 DATABASES
 The built-in list is mapped to two geodatabases, Yucwmenlucwu and Gorman

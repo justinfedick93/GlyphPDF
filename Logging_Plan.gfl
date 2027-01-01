@@ -2363,7 +2363,7 @@
       "FSZ"
      ],
      "labels": {},
-     "default": "S6",
+     "default": "",
      "show": ""
     },
     {
@@ -2932,5 +2932,5 @@
    }
   }
  ],
- "revision": 1
+ "revision": 2
 }

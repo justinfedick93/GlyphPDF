@@ -30,7 +30,7 @@ import symbols
 import updater
 
 APP = 'Glyph'
-VERSION = '1.8.7'
+VERSION = '1.8.8'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -814,39 +814,39 @@ class GroupChooser(Dialog):
         self.destroy()
 
 
-class ProjectDialog(Dialog):
-    """Project fields (block, licence...), UTM zone and, only if the PDF is not georeferenced, control points."""
+class BlockDialog(Dialog):
+    """Map settings: the block name, the only thing a map needs."""
 
     def __init__(self, parent, app):
         super().__init__(parent, 'Map settings')
         self.app = app
+        self.var = tk.StringVar(value=app.block)
+        self.label(self.body, 'Block name').pack(anchor='w')
+        self.first = self.entry(self.body, self.var, 34)
+        self.first.pack(anchor='w', ipady=3, pady=(4, 6))
+        self.label(self.body, 'Stamped on every markup drawn on this map.', fg=MUTED, font=(FONT, 9)).pack(anchor='w')
+        self.ok_cancel()
+        self.bind('<Return>', lambda e: self.ok())
+
+    def ok(self):
+        new = {k: v for k, v in self.app.pvals.items() if k != sch.block_field(self.app.schema)}
+        if self.var.get().strip():
+            new[sch.block_field(self.app.schema)] = self.var.get().strip()
+        self.app.set_map_values(new)
+        self.app.mark_dirty()
+        self.result = True
+        self.destroy()
+
+
+class ProjectDialog(Dialog):
+    """UTM zone and, only if the PDF is not georeferenced, control points. Rarely needed."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent, 'Georeferencing')
+        self.app = app
         b = self.body
-        self.vars = {}
         self.first = None
-        r = 0
-        for item in app.schema['project_fields']:
-            var = tk.StringVar(value=app.pvals.get(item['name'], ''))
-            self.label(b, item['label']).grid(row=r, column=0, sticky='w', pady=4, padx=(0, 14))
-            if item['choices']:
-                w = ttk.Combobox(b, textvariable=var, values=item['choices'], width=28, font=(FONT, 10))
-            else:
-                w = self.entry(b, var, 30)
-            w.grid(row=r, column=1, sticky='w', ipady=3)
-            self.vars[item['name']] = var
-            if item['block'] or self.first is None:
-                self.first = w
-            r += 1
-        self.label(b, 'Stamped on every markup drawn on this map, in the fields each database uses.', fg=MUTED,
-                   font=(FONT, 9)).grid(row=r, column=1, sticky='w')
-        r += 1
-        names = [d['name'] for d in app.schema.get('databases') or []]
-        self.db = tk.StringVar(value=app.export_db if app.export_db in names else 'All')
-        if names:
-            self.label(b, 'Export for').grid(row=r, column=0, sticky='w', pady=(12, 4))
-            ttk.Combobox(b, textvariable=self.db, values=['All'] + names, state='readonly',
-                         width=28).grid(row=r, column=1, sticky='w', pady=(12, 4))
-            r += 1
-        base = r
+        base = 0
         auto = app.auto_zone()
         self.zone = tk.StringVar(value='Auto' if app.zone is None else str(app.zone))
         self.label(b, 'UTM zone (NAD83)').grid(row=base + 0, column=0, sticky='w', pady=(12, 4))
@@ -876,15 +876,6 @@ class ProjectDialog(Dialog):
         self.bind('<Return>', lambda e: self.ok())
 
     def apply(self):
-        new = {k: v.get().strip() for k, v in self.vars.items() if v.get().strip()}
-        if new != self.app.pvals:
-            # markups drawn on this map under the old values follow the correction
-            old = self.app.pvals
-            for f in self.app.features:
-                if not f.get('values') or f.get('values') == old:
-                    f['values'] = dict(new)
-            self.app.pvals = new
-        self.app.export_db = None if self.db.get() == 'All' else self.db.get()
         if not self.manual:
             self.app.zone = None if self.zone.get() == 'Auto' else int(self.zone.get())
         self.app.mark_dirty()
@@ -1257,7 +1248,7 @@ class Glyph:
         self.space = False
         self.mouse = (0, 0)
         self.snap_on = tk.BooleanVar(value=bool(self.settings.get('snap', True)))
-        self.last_values = {}
+        self.drawn = None               # the markup just drawn, shown in the Attributes pane
         self.swatches = {}
         self.group_open = {}
         self.autosave_job = None
@@ -1373,7 +1364,8 @@ class Glyph:
         menu.add_cascade(label='Edit', menu=m)
         m = tk.Menu(menu, tearoff=0)
         m.add_command(label='Feature list…', command=self.edit_feature_list)
-        m.add_command(label='Map settings (block, licence, UTM zone)…', command=self.project_settings)
+        m.add_command(label='Map settings (block name)…', command=self.edit_block)
+        m.add_command(label='Georeferencing (UTM zone, control points)…', command=self.project_settings)
         m.add_separator()
         m.add_command(label='Preferences…', command=self.preferences)
         menu.add_cascade(label='Setup', menu=m)
@@ -1469,7 +1461,7 @@ class Glyph:
         g = group(t, 'Inquiry')
         self.text_btn = rbtn(g, 'text', 'Copy Text', lambda: self.set_mode('text'))
         g = group(t, 'Map')
-        rbtn(g, 'gear', 'Map Settings', self.project_settings)
+        rbtn(g, 'gear', 'Map Settings', self.edit_block)
 
         t = add_tab('Edit')
         g = group(t, 'Selection')
@@ -1530,7 +1522,7 @@ class Glyph:
         self.block_label = tk.Label(side, text='', bg=PANEL2, fg=ACCENT, font=(FONT, 9), anchor='w',
                                     padx=12, cursor='hand2')
         self.block_label.pack(fill='x', pady=(8, 6))
-        self.block_label.bind('<Button-1>', lambda e: self.project_settings())
+        self.block_label.bind('<Button-1>', lambda e: self.edit_block())
         holder = tk.Frame(side, bg=PANEL2)
         holder.pack(fill='both', expand=True)
         self.filter_var = tk.StringVar()
@@ -1650,9 +1642,17 @@ class Glyph:
             if self.mode != 'select':
                 self.set_mode('select')
 
+    def pane_feature(self):
+        """What the Attributes pane shows: the selected markup or, while drawing, the one just drawn."""
+        if self.mode == 'select':
+            return self.selected_feature()
+        if self.mode == 'draw':
+            return next((f for f in self.features if f['id'] == self.drawn), None)
+        return None
+
     def refresh_attr_pane(self, force=False):
         """Show the selected markup in the Attributes pane. Rebuilt only when the selection changes."""
-        f = self.selected_feature() if self.mode == 'select' else None
+        f = self.pane_feature()
         key = (f['id'], f['layer']) if f else None
         if key == self.attr_for and not force:
             self.update_attr_info(f)
@@ -1740,7 +1740,7 @@ class Glyph:
                      bg=PANEL2, fg='#3b424a', font=(FONT, 9), justify='left', anchor='w', padx=12, wraplength=270).pack(fill='x')
         self.attr_err = tk.Label(b, text='', bg=PANEL2, fg='#b3261e', font=(FONT, 9), anchor='w', padx=12, wraplength=270, justify='left')
         self.attr_err.pack(fill='x', pady=(6, 0))
-        make_button(b, 'Delete this markup', self.delete_selected, padx=10, pady=5).pack(anchor='w', padx=12, pady=(8, 0))
+        make_button(b, 'Delete this markup', lambda: self.delete_selected(self.pane_feature()), padx=10, pady=5).pack(anchor='w', padx=12, pady=(8, 0))
         self.update_attr_info(f)
 
     def update_attr_info(self, f):
@@ -1770,8 +1770,8 @@ class Glyph:
         self.attr_info.config(text='\n'.join(lines))
 
     def apply_attr_pane(self):
-        """Write what is typed in the Attributes pane into the selected markup."""
-        f = self.selected_feature()
+        """Write what is typed in the Attributes pane into the markup it shows."""
+        f = self.pane_feature()
         if not f or self.attr_for != (f['id'], f['layer']) or not self.attr_vars:
             return
         lyr = self.layer(f['layer'])
@@ -2001,7 +2001,7 @@ class Glyph:
             refs = self.page_georefs()
             if not refs:
                 text = ('This PDF is not georeferenced. Markups stay with this PDF only and are left out of exports '
-                        'unless control points are added (Setup › Map settings).')
+                        'unless control points are added (Setup menu › Georeferencing).')
             elif not refs[0].exact:
                 text = '⚠ The PDF projection was not recognised; exported positions will be approximate.'
         if text:
@@ -2349,7 +2349,7 @@ class Glyph:
             self.pvals = {str(k): str(v) for k, v in (d.get('values') or {}).items() if str(v).strip()}
         else:       # a new map: carry the job over, but not the block
             block_field = sch.block_field(self.schema)
-            self.pvals = {k: v for k, v in (self.lib.data.get('values') or {}).items() if k != block_field}
+            self.pvals = {}         # nothing carries over unseen from the last map
         self.zone = d.get('zone') if isinstance(d.get('zone'), int) else None
         self.gcps = {}
         for k, v in (d.get('gcps') or {}).items():
@@ -2379,7 +2379,23 @@ class Glyph:
 
     def ask_block(self):
         if self.doc and not self.block and self.page_georefs():
-            self.project_settings()
+            self.edit_block()
+
+    def edit_block(self):
+        if self.doc:
+            dlg = BlockDialog(self.root, self)
+            dlg.run(dlg.first)
+            self.update_title()
+
+    def set_map_values(self, new):
+        """Block, licence... of this map. Markups drawn on it under the old values follow the correction."""
+        old = self.pvals
+        if new == old:
+            return
+        for f in self.features:
+            if not f.get('values') or f.get('values') == old:
+                f['values'] = dict(new)
+        self.pvals = new
 
     def after_open(self):
         self.page_frame.pack_forget()
@@ -3541,6 +3557,7 @@ class Glyph:
             self.palette.selection_remove(self.palette.selection())
         if mode != 'select':
             self.selected = None
+        self.drawn = None
         self.canvas.config(cursor={'pan': 'fleur', 'select': 'arrow', 'text': 'xterm'}.get(mode, 'crosshair'))
         self.set_status()
         self.redraw()
@@ -3558,26 +3575,15 @@ class Glyph:
         return AttrDialog(self.root, lyr, attrs, title).run()
 
     def add_feature(self, lyr, pts):
-        defaults = {f['name']: f.get('default', '') for f in lyr['fields']}
-        for name, val in self.last_values.get(lyr['id'], {}).items():
-            if name in defaults:
-                defaults[name] = val
+        """Add a drawn markup. Nothing is asked: its fields are in the Attributes pane to fill in."""
         self.checkpoint()
         feat = {'id': library.new_id(), 'layer': lyr['id'], 'page': self.page_index,
-                'pts': [[float(x), float(y)] for x, y in pts], 'attrs': {}, 'values': dict(self.pvals),
-                'only': None}
+                'pts': [[float(x), float(y)] for x, y in pts],
+                'attrs': {f['name']: f.get('default', '') for f in lyr['fields']},
+                'values': dict(self.pvals), 'only': None}
         self.features.append(feat)
         self.draft = None
-        self.redraw()
-        attrs = self.ask_attrs(lyr, defaults)
-        if attrs is None:
-            self.features.remove(feat)
-            self.undo_stack.pop()
-        else:
-            feat['attrs'] = attrs
-            # remember pick-list answers so repeated features are quick
-            self.last_values[lyr['id']] = {f['name']: attrs.get(f['name'], '')
-                                           for f in lyr['fields'] if f['choices']}
+        self.drawn = feat['id']
         self.update_counts()
         self.redraw()
 
@@ -3883,8 +3889,8 @@ class Glyph:
             self.attr_for = None
             self.redraw()
 
-    def delete_selected(self):
-        f = self.selected_feature()
+    def delete_selected(self, f=None):
+        f = f or self.selected_feature()
         if f:
             self.checkpoint()
             self.features.remove(f)
@@ -3912,11 +3918,12 @@ class Glyph:
     def show_help(self):
         text = (
             'MARKING UP A MAP\n'
-            '1.  Open PDF. For a logging plan map, enter the block, CP and licence when asked.\n'
+            '1.  Open PDF. For a logging plan map, enter the block name when asked.\n'
             '2.  Click a feature in the list on the left, then draw it on the map.\n'
             '       Point: one click.     Line / polygon: click each corner; double-click or Enter to finish.\n'
             '       Slope arrow: draw a short line pointing downslope. It becomes one point at the\n'
             '       middle of the line, turned to that direction.\n'
+            '       Slope %, FC number and the like go in the Attributes pane on the right, any time.\n'
             '3.  There is nothing to save: every change goes into the library straight away.\n'
             '4.  Share export makes one ZIP to send to the office.\n\n'
             'THE LIBRARY\n'

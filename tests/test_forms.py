@@ -257,7 +257,28 @@ class Forms(Base):
         self.assertIn('Bring them back', self.said[-1])
         self.assertEqual((len(v.tab.d.pages), list(v.tab.d.field_names())), (2, names))
         self.assertIn('Hello again', v.page_text(0))
+        self.assertEqual(v.page_text(0).count('Hello'), 1)          # the edit saved earlier was not made twice
         v.undo()
+
+    def test_recovery_after_saving_a_new_page_order(self):
+        path, v = paper(self.path('order.pdf')), self.v
+        self.app.open_pdf(path)
+        d = v.tab.d
+        d.checkpoint()
+        d.reorder({d.pages[3].uid}, 0)
+        self.assertTrue(v.save())
+        d.checkpoint()
+        d.turn({d.pages[0].uid}, 90)
+        v.keep_recovery()
+        tab = v.tab
+        v.tabs.remove(tab)
+        v.show(None)
+        tab.d.close()
+        self.app.open_pdf(path)
+        self.assertEqual([v.page_text(i).split()[1] for i in range(4)], ['4', '1', '2', '3'])
+        self.assertEqual(v.tab.d.pages[0].turn, 90)
+        self.assertTrue(v.save())
+        self.assertEqual([self.text(path, i).split()[1] for i in range(4)], ['4', '1', '2', '3'])
 
     def test_find_blanks(self):
         path, v = self.path('blanks.pdf'), self.v

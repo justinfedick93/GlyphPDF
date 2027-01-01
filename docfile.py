@@ -81,7 +81,7 @@ class Document:
         self.can_print, self.can_copy, _ = self.sources[0].permissions()
         self.locked = self.sources[0].encrypted         # an encrypted file is shown, not changed
         self.next = 0
-        self.stamp = None if blank else self._stamp(path)
+        self.stamp = self.opened = None if blank else self._stamp(path)        # the file as it is now, and as it was opened
         self.pages = [self._page(0, i) for i in range(self.sources[0].page_count)]
         self.marks = {}                 # page uid -> [mark]
         self.gone = set()               # (source, page index, number) of comments and form fields taken off the page
@@ -99,6 +99,14 @@ class Document:
             return s.st_mtime_ns, s.st_size
         except OSError:
             return None
+
+    def start_from(self, data):
+        """Recovery: count changes from this version of the file instead of the one on disk."""
+        self.sources[0] = pdfdoc.Doc(self.path, self.sources[0].password, forms=True, data=data)
+        self.opened = None
+        self._notes, self._widgets, self._hidden = {}, {}, {}
+        self._edited.clear()
+        self._joined.clear()
 
     def _page(self, src, index):
         self.next += 1

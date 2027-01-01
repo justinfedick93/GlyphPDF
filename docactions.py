@@ -228,8 +228,13 @@ class Actions:
             try:
                 path = self.recovery_path(tab)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
+                base = d.stamp != d.opened          # saved since: what is done here still counts from the file as it was opened
+                if base and not os.path.exists(path + '.base'):
+                    with open(path + '.new', 'wb') as handle:
+                        handle.write(d.sources[0].data)
+                    os.replace(path + '.new', path + '.base')
                 with open(path + '.new', 'w', encoding='utf-8') as handle:
-                    json.dump({'stamp': d.stamp, 'sources': d.origins, 'next': d.next,
+                    json.dump({'stamp': d.stamp, 'base': base, 'sources': d.origins, 'next': d.next,
                                'pages': [[p.uid, p.src, p.index, p.turn, p.ops] for p in d.pages],
                                'marks': {str(u): m for u, m in d.marks.items()}, 'gone': sorted(d.gone), 'fields': d.fields,
                                'forms': {str(u): f for u, f in d.forms.items()}}, handle)
@@ -239,11 +244,16 @@ class Actions:
         self.show_dirty()
         self.root.after(4000, self.keep_recovery)
 
+    @staticmethod
+    def drop_recovery(path):
+        for p in (path, path + '.base'):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
     def forget_recovery(self, tab):
-        try:
-            os.remove(self.recovery_path(tab))
-        except OSError:
-            pass
+        self.drop_recovery(self.recovery_path(tab))
 
     def offer_recovery(self, tab):
         d = tab.d
@@ -256,6 +266,10 @@ class Actions:
             pages = [docfile.Page(int(u), int(s), int(i), int(t) % 360, ops or ()) for u, s, i, t, ops in data['pages']]
             if not all(isinstance(op, dict) for p in pages for op in p.ops):
                 raise ValueError('not a list of edits')
+            base = None
+            if data.get('base'):
+                with open(self.recovery_path(tab) + '.base', 'rb') as handle:
+                    base = handle.read()
             forms = {int(u): [f for f in fs if formfields.valid(f)] for u, fs in data['forms'].items()}
             gone = {tuple(int(v) for v in g) for g in data['gone']}
             fields, extra, after = {str(a): str(b) for a, b in data['fields'].items()}, list(data['sources'][1:]), int(data['next'])
@@ -268,8 +282,10 @@ class Actions:
                 self.k.APP, 'GlyphPDF closed before the last changes to %s were saved.\n\nBring them back?' % tab.name, parent=self.root):
             self.forget_recovery(tab)
             return
-        before = d._snapshot()
+        before, first = d._snapshot(), d.sources[0]
         try:
+            if base:
+                d.start_from(base)
             for origin in extra:
                 d.insert_blank(0, origin[1:3]) if isinstance(origin, list) else d.insert_file(origin, 0)
             for p in pages:
@@ -279,6 +295,7 @@ class Actions:
                 d.notes(p)                          # comments already in the file are part of the recovered set
             d.pages, d.marks, d.gone, d.fields, d.forms, d.next = pages, marks, gone, fields, forms, after
         except Exception as exc:
+            d.start_from(first.data)
             d._restore(before)
             messagebox.showwarning(self.k.APP, 'The changes could not be brought back: %s.' % exc, parent=self.root)
 
@@ -985,10 +1002,7 @@ class Actions:
         old = self.recovery_path(t)             # named after the file it was opened from
         if not self.attempt(lambda: t.d.save(path)):
             return False
-        try:
-            os.remove(old)
-        except OSError:
-            pass
+        self.drop_recovery(old)
         t.kept = None
         self.remember(t.d.path)
         self.draw_strip()

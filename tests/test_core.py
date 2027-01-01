@@ -21,6 +21,7 @@ import pdfdoc
 import pdfsave
 import schema as sch
 import sourcedb
+import starters
 import symbols
 
 
@@ -214,6 +215,32 @@ class Exports(Folder):
         self.assertEqual((back['layers'], notes), (SCHEMA['layers'], []))
         listbuild.write_template(self.path('t.csv'))
         self.assertEqual(len(listbuild.read_template(self.path('t.csv'))[0]['layers']), len(listbuild.EXAMPLES))
+
+
+class Starters(Folder):
+    def test_every_list_draws_exports_and_round_trips(self):
+        for name in starters.names():
+            s = starters.build(name)
+            self.assertEqual((s['name'], sch.validate(s), sch.normalise(s)), (name, [], s))
+            self.assertEqual([l['id'] for l in s['layers']], [l['id'] for l in starters.build(name)['layers']])
+            self.assertEqual(len({l['name'] for l in s['layers']}), len(s['layers']))
+            for l in s['layers']:
+                self.assertIn(l['style']['kind'], dict(symbols.KINDS[l['geometry']]))
+                self.assertGreater(len(symbols.swatch(l, 30, 20, bg='#ffffff').getcolors(1000)), 1, l['name'])
+
+    def test_the_job_is_called_what_the_list_says(self):
+        words = {n: sch.job_field(starters.build(n)) for n in starters.names()}
+        self.assertEqual(words['Logging Plan'], ('Block name', 'block', True))
+        self.assertEqual(words['General Markup'], ('Project name', 'project', False))
+        s = starters.build('Site Inspection')
+        lyr = next(l for l in s['layers'] if l['name'] == 'Issue')
+        feats = [{'id': 'a', 'page': 0, 'layer': lyr['id'], 'pts': [(500000, 5600000)], 'attrs': {'ISSUE_NO': '7'}, 'values': {'Block': 'Main St'}}]
+        tables, _ = export.plain_tables(s, feats, lambda page, x, y: (x, y), '')
+        self.assertEqual([f['name'] for f in tables[0]['fields']][:3], ['FEATURE', 'SITE', 'ISSUE_NO'])
+        self.assertEqual(tables[0]['rows'][0][1]['SITE'], 'Main St')
+        feats[0]['values'] = {}
+        self.assertIn('No site name', [t for t, _ in checks.review(feats, s['layers'], 'Block', sch.job_field(s))])
+        self.assertEqual(checks.review(feats, s['layers'], 'Block', ('Project name', 'project', False)), [])
 
 
 class Importing(Folder):

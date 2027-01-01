@@ -84,7 +84,7 @@ Root: HKA; Subkey: "Software\Classes\Applications\GlyphPDF.exe\SupportedTypes"; 
 Root: HKA; Subkey: "Software\Classes\Applications\GlyphPDF.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\GlyphPDF.exe"" ""%1"""
 Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "GlyphPDF"
-Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "PDF viewer and logging plan markup"
+Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "PDF viewer, map markup and field mapping"
 Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "GlyphPDF.pdf"
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "GlyphPDF"; ValueData: "Software\ATLAS Projects\GlyphPDF\Capabilities"; Flags: uninsdeletevalue
 

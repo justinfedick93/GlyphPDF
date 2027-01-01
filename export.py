@@ -140,8 +140,15 @@ def write_shapefile(base, kind, fields, rows, zone):
 # --------------------------------------------------------------------------
 # Plain lists (no database attached): one shapefile per shapefile name
 # --------------------------------------------------------------------------
+def job_columns(schema):
+    """Columns that carry the job name: a logging plan's two, or one named after what the list calls it."""
+    word = re.sub(r'[^A-Z0-9]+', '_', sch.job_field(schema)[1].upper()).strip('_')[:10]
+    return ('PLAN_LABEL', 'BLOCK') if word in ('BLOCK', '') else (word,)
+
+
 def plain_tables(schema, features, to_utm, block):
     block_key = next((p['name'] for p in schema.get('project_fields') or [] if p.get('block')), 'Block')
+    job = job_columns(schema)
     layers = {l['id']: l for l in schema['layers']}
     groups = {}
     for lyr in schema['layers']:
@@ -153,9 +160,7 @@ def plain_tables(schema, features, to_utm, block):
         if not feats:
             continue
         geom = lyrs[0]['geometry']
-        fields = [{'name': 'FEATURE', 'type': 'text', 'length': 60},
-                  {'name': 'PLAN_LABEL', 'type': 'text', 'length': 60},
-                  {'name': 'BLOCK', 'type': 'text', 'length': 60}]
+        fields = [{'name': n, 'type': 'text', 'length': 60} for n in ('FEATURE',) + job]
         if geom == 'slope':
             fields.append({'name': 'AZIMUTH', 'type': 'double', 'decimal': 1})
         for lyr in lyrs:
@@ -178,10 +183,10 @@ def plain_tables(schema, features, to_utm, block):
                 skipped += 1
                 continue
             blk = (f.get('values') or {}).get(block_key) or block or ''
-            vals = {'FEATURE': lyr['name'], 'PLAN_LABEL': blk, 'BLOCK': blk,
+            vals = {'FEATURE': lyr['name'], **{n: blk for n in job},
                     'AZIMUTH': g[2].get('azimuth'), 'LENGTH_M': g[2].get('length_m'),
                     'AREA_HA': g[2].get('area_ha')}
-            for fld in fields[3:]:
+            for fld in fields[1 + len(job):]:
                 if fld['name'] in ('AZIMUTH', 'LENGTH_M', 'AREA_HA'):
                     continue
                 raw = f['attrs'].get(fld['name'], '')
@@ -343,7 +348,8 @@ def export_zip(zip_path, project_name, project_json, schema, features, to_utm, z
             total = sum(len(t['rows']) for t in tables)
             summary.append('%d feature%s in %d shapefile%s' % (total, '' if total == 1 else 's', len(tables),
                                                               '' if len(tables) == 1 else 's'))
-            lines += ['', 'Every shapefile has FEATURE (the feature type) and PLAN_LABEL and BLOCK (both the block name).',
+            lines += ['', 'Every shapefile has FEATURE (the feature type) and %s (the %s).' % (
+                ' and '.join(job_columns(schema)), sch.job_field(schema)[0].lower()),
                       'Slope points have AZIMUTH: 0 = north, 90 = east, clockwise, from UTM grid north.',
                       'Lines have LENGTH_M and polygons AREA_HA, measured on the UTM grid.']
         if total == 0:

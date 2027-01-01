@@ -13,7 +13,7 @@ GEOMETRY_LABELS = {'point': 'Point', 'slope': 'Slope point (drawn as a line)',
 ANCHORS = ('start', 'middle', 'end')
 SLOPE_LENGTH = 14.0   # every slope arrow is drawn this long, in PDF points
 RESERVED = ('FEATURE', 'PLAN_LABEL', 'BLOCK', 'AZIMUTH', 'LENGTH_M', 'AREA_HA')
-PLAIN_PROJECT = [{'name': 'Block', 'label': 'Block name', 'block': True, 'choices': []}]
+PLAIN_PROJECT = [{'name': 'Block', 'label': 'Block name', 'block': True, 'ask': True, 'choices': []}]
 
 
 def new_id():
@@ -160,7 +160,7 @@ def _project_fields(raw):
         if not name or name in names:
             continue
         names.add(name)
-        out.append({'name': name, 'label': str(item.get('label') or name), 'block': bool(item.get('block')),
+        out.append({'name': name, 'label': str(item.get('label') or name), 'block': bool(item.get('block')), 'ask': item.get('ask') is not False,
                     'choices': [str(c) for c in item.get('choices') or [] if str(c).strip()]})
     if out and not any(i['block'] for i in out):
         out[0]['block'] = True
@@ -416,6 +416,14 @@ def block_field(schema):
         if item.get('block'):
             return item['name']
     return 'Block'
+
+
+def job_field(schema):
+    """(label, word, ask): what this list calls the job a map belongs to, e.g. ('Block name', 'block', True)."""
+    item = next((i for i in schema.get('project_fields') or PLAIN_PROJECT if i.get('block')), PLAIN_PROJECT[0])
+    label = item.get('label') or item['name']
+    word = re.sub(r'\s+name$', '', label, flags=re.I)
+    return label, word if word.isupper() else word.lower(), item.get('ask', True)
 
 
 def is_old_builtin(raw):

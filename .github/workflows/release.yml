@@ -130,6 +130,16 @@ jobs:
           $titles = @(Get-Process GlyphPDF | ForEach-Object MainWindowTitle | Where-Object { $_ })
           Write-Host "Windows: $($titles -join ' | ')"
           if (-not ($titles -like '*right click test.pdf*')) { throw "The PDF did not open from the right-click menu." }
+          # a second PDF joins that window as a tab
+          Copy-Item $pdf 'second test.pdf'
+          $had = (Ids GlyphPDF).Count
+          Start-Process (Resolve-Path 'second test.pdf').Path -Verb GlyphPDF
+          Start-Sleep 12
+          $titles = @(Get-Process GlyphPDF | ForEach-Object MainWindowTitle | Where-Object { $_ })
+          Write-Host "Windows: $($titles -join ' | ')  (programs: $had before, $((Ids GlyphPDF).Count) after)"
+          if (-not ($titles -like '*second test.pdf*') -or ($titles -like '*right click test.pdf*') -or (Ids GlyphPDF).Count -gt $had) { throw "The second PDF did not open as a tab." }
+          Start-Process $exe
+          Start-Sleep 8
 
           # 3. an ordinary update, with two windows open
           $before = Ids GlyphPDF

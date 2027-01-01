@@ -111,19 +111,34 @@ def is_ours(ref):
         return False
 
 
+class NeedPassword(ValueError):
+    pass
+
+
 class Doc:
-    def __init__(self, path):
+    def __init__(self, path, password=None, forms=False):
+        self.path = path
         with open(path, 'rb') as handle:
             self.data = handle.read()
         if b'%PDF-' not in self.data[:2048]:
             raise ValueError('This file is not a PDF.')
         try:
-            self.pdf = pypdfium2.PdfDocument(self.data)
+            self.pdf = pypdfium2.PdfDocument(self.data, password=password)
         except pypdfium2.PdfiumError as exc:
             if 'assword' in str(exc):
-                raise ValueError('Password-protected PDF. Please unlock it first.')
+                raise NeedPassword('This PDF is protected with a password.')
             raise ValueError('This PDF is damaged and cannot be opened (%s).' % exc)
-        self._reader, self._page = None, (None, None)
+        self._reader, self._page, self._affine, self._text = None, (None, None), {}, (None, None)
+        self.password = password
+        self.forms = False
+        if forms:
+            try:
+                self.pdf.init_forms()               # has to come before any page is loaded
+                self.forms = self.pdf.formenv is not None
+                if self.forms:
+                    pdfium.FPDF_SetFormFieldHighlightAlpha(self.pdf.formenv, 0)
+            except Exception:                       # a form that cannot be started is shown as the page it is on
+                self.forms = False
         self.page_count = len(self.pdf)
         if not self.page_count:
             self.pdf.close()
@@ -134,19 +149,63 @@ class Doc:
         if self._reader is None:
             self._reader = pypdf.PdfReader(io.BytesIO(self.data), strict=False)
             if self._reader.is_encrypted:
-                self._reader.decrypt('')
+                self._reader.decrypt(self.password or '')
         return self._reader
 
     def page(self, index):
         """The PDFium page; the last one stays loaded, which makes panning quick."""
         if self._page[0] != index:
-            if self._page[1] is not None:
-                self._page[1].close()
+            self.drop_page()
             self._page = (index, self.pdf[index])
         return self._page[1]
 
+    def drop_page(self):
+        if self._text[1] is not None:
+            self._text[1].close()
+        if self._page[1] is not None:
+            self._page[1].close()
+        self._page, self._text = (None, None), (None, None)
+
+    def textpage(self, index):
+        page = self.page(index)
+        if self._text[0] != index:
+            self._text = (index, page.get_textpage())
+        return self._text[1]
+
     def size(self, index):
-        return self.page(index).get_size()
+        return self.pdf.get_page_size(index)
+
+    def affine(self, index):
+        """PDF user space -> page coordinates, as PDFium itself places things."""
+        if index not in self._affine:
+            page, (w, h) = self.page(index), self.size(index)
+            k = 1000 if max(w, h) < 1e6 else 1
+            x, y = ctypes.c_int(), ctypes.c_int()
+
+            def at(px, py):
+                pdfium.FPDF_PageToDevice(page, 0, 0, round(w * k), round(h * k), 0, px, py, x, y)
+                return x.value / k, y.value / k
+            o, r, u = at(0, 0), at(1000, 0), at(0, 1000)
+            self._affine[index] = tuple(round(v, 3) for v in ((r[0] - o[0]) / 1000, (r[1] - o[1]) / 1000,
+                                                              (u[0] - o[0]) / 1000, (u[1] - o[1]) / 1000)) + o
+        return self._affine[index]
+
+    def permissions(self):
+        """(may print, may copy text, may change) as the author set it."""
+        bits = pdfium.FPDF_GetDocPermissions(self.pdf)
+        return bool(bits & 4), bool(bits & 16), bool(bits & 8)
+
+    @property
+    def encrypted(self):
+        return pdfium.FPDF_GetSecurityHandlerRevision(self.pdf) >= 0
+
+    def hide_annotation(self, index, number, hidden=True):
+        """Stop (or start) drawing one of the page's comments. Only in memory."""
+        annot = pdfium.FPDFPage_GetAnnot(self.page(index), number)
+        if annot:
+            flags = pdfium.FPDFAnnot_GetFlags(annot)
+            pdfium.FPDFAnnot_SetFlags(annot, flags | 2 if hidden else flags & ~2)
+            pdfium.FPDFPage_CloseAnnot(annot)
 
     def rect(self, index):
         w, h = self.size(index)
@@ -168,6 +227,10 @@ class Doc:
             matrix = pdfium.FS_MATRIX(scale, 0, 0, scale, -x0 * scale, -y0 * scale)
             clip = pdfium.FS_RECTF(0, 0, w, h)
             pdfium.FPDF_RenderPageBitmapWithMatrix(bitmap, self.page(index), matrix, clip, pdfium.FPDF_ANNOT)
+            if self.forms:
+                pw, ph = self.size(index)
+                pdfium.FPDF_FFLDraw(self.pdf.formenv, bitmap, self.page(index), round(-x0 * scale), round(-y0 * scale),
+                                    round(pw * scale), round(ph * scale), 0, pdfium.FPDF_ANNOT)
             return Image.frombuffer('RGB', (w, h), bytes(bitmap.buffer), 'raw', 'BGRX', bitmap.stride, 1).copy()
         finally:
             bitmap.close()
@@ -214,13 +277,11 @@ class Doc:
         self.close()
         self.data = out.getvalue()
         self.pdf = pypdfium2.PdfDocument(self.data)
-        self._reader, self._page = None, (None, None)
+        self._reader, self._page, self._affine, self._text = None, (None, None), {}, (None, None)
         return True
 
     def close(self):
-        if self._page[1] is not None:
-            self._page[1].close()
-        self._page = (None, None)
+        self.drop_page()
         self.pdf.close()
 
 

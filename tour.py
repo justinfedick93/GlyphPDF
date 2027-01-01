@@ -9,14 +9,14 @@ STEPS = (
      'This takes about a minute. You can try each step as it is shown, and leave at any time.\n\n'
      'Find it again under Help > Walkthrough.'),
     ('Map', 'Open PDF', 'Open your map',
-     'Start with the PDF you were sent. For a logging plan, GlyphPDF asks for one thing: the block name.'),
+     'Start with a georeferenced PDF. Some lists ask for one thing first, such as a block, site or project name.'),
     ('Edit', 'palette', 'Pick what to draw',
      'Click a feature in this list, then draw it on the map. The checkbox beside it only shows or hides it.'),
     ('Edit', 'canvas', 'Draw it',
      'Point: one click.\nLine or area: click each corner, then double-click to finish.\n'
-     'Slope arrow: drag a short line pointing downhill.\n\nScroll to zoom. Ctrl+Z undoes.'),
+     'Direction or slope arrow: drag a short line the way it points.\n\nScroll to zoom. Ctrl+Z undoes.'),
     ('Edit', 'attr_pane', 'Fill in the details',
-     'Whatever you just drew shows here. Type the slope percent, corner number or name, now or later.'),
+     'Whatever you just drew shows here. Type its name, number or notes, now or later.'),
     ('Map', 'This Map Only', 'Other people\'s markups',
      'Markups from other maps show up where they overlap. This button hides them and brings them back.'),
     ('Share', 'Share Export', 'Send your work',

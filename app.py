@@ -1,4 +1,4 @@
-"""GlyphPDF — PDF viewer and logging plan markup tool with a shared shape library."""
+"""GlyphPDF — PDF viewer and map markup tool with a shared shape library."""
 import collections
 import copy
 import csv
@@ -12,29 +12,35 @@ import sys
 import zipfile
 import threading
 import time
+import tempfile
+import types
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
 import checks
+import docactions
+import docview
 import export
 import geo
 import icons
 import importer
 import interchange
+import instance
 import library
 import listbuild
 import pdfdoc
 import pdfsave
 import schema as sch
 import sourcedb
+import starters
 import symbols
 import tour
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.12.0'
+VERSION = '1.13.0'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -340,8 +346,8 @@ class FeatureListEditor(Dialog):
             ('From a filled-in spreadsheet (.csv)…', self.import_sheet),
             ('From a feature list file (.gfl)…', self.import_file), None,
             ('Save a blank spreadsheet template…', lambda: self.export_sheet(blank=True)), None,
-            ('Start with an empty list', self.start_empty),
-            ('Built-in logging plan list', self.reset))).pack(side='right', padx=6)
+            ('Start with an empty list', self.start_empty), None) + tuple(
+                ('Ready-made: %s' % n, lambda n=n: self.reset(n)) for n in starters.names())).pack(side='right', padx=6)
 
         left = tk.Frame(b, bg=BG)
         left.grid(row=1, column=0, sticky='ns')
@@ -449,7 +455,7 @@ class FeatureListEditor(Dialog):
             row=r, column=0, columnspan=3, sticky='w', pady=(14, 2))
         r += 1
         self.label(right, 'What the tech is asked for each feature of this type.' if self.has_db else
-                   'FEATURE, PLAN_LABEL and BLOCK are added to every shapefile automatically.',
+                   'FEATURE and the job name are added to every shapefile automatically.',
                    fg=MUTED, font=(FONT, 9)).grid(row=r, column=0, columnspan=3, sticky='w')
         r += 1
         self.fields = ttk.Treeview(right, columns=('type', 'choices', 'default'), height=4,
@@ -875,11 +881,11 @@ class FeatureListEditor(Dialog):
             self.err.config(text='Saved %s with %d feature type(s). Send this file to your tech.'
                                  % (os.path.basename(path), len(data['layers'])))
 
-    def reset(self):
-        if messagebox.askyesno('Feature list', 'Replace this list with the built-in logging plan list?\n\nIt has no '
-                               'database attached. Types that already have markups are kept.', parent=self):
-            result, moved = sch.merge_keep_used(sch.default_schema(), self.cleaned(), {k for k, v in self.used.items() if v})
-            self.reopen(sch.normalise(result), moved, 'This is the built-in list.')
+    def reset(self, name):
+        if messagebox.askyesno('Feature list', 'Replace this list with the ready-made "%s" list?\n\nIt has no '
+                               'database attached. Types that already have markups are kept.' % name, parent=self):
+            result, moved = sch.merge_keep_used(starters.build(name), self.cleaned(), {k for k, v in self.used.items() if v})
+            self.reopen(sch.normalise(result), moved, 'This is the ready-made list.')
 
     id_map = None
 
@@ -909,7 +915,7 @@ class SourceDialog(Dialog):
         top.grid(row=0, column=0, columnspan=3, sticky='we', pady=(0, 10))
         guess = listbuild.block_fields(source)
         self.block = tk.StringVar(value=guess[0] if guess else '(none)')
-        self.label(top, 'Block name goes in field').pack(side='left', padx=(0, 8))
+        self.label(top, 'Job or block name goes in field').pack(side='left', padx=(0, 8))
         ttk.Combobox(top, textvariable=self.block, state='readonly', width=24, font=(FONT, 10),
                      values=['(none)'] + listbuild.text_fields(source)).pack(side='left')
         self.slopes = tk.BooleanVar(value=True)
@@ -1090,14 +1096,38 @@ class GroupChooser(Dialog):
         self.destroy()
 
 
+class StartDialog(Dialog):
+    """First start: pick the list that suits the work. The result is its name."""
+
+    def __init__(self, parent, now):
+        super().__init__(parent, 'Welcome to GlyphPDF')
+        self.label(self.body, 'What will you mark on maps?', fg=TEXT, font=semi(13)).pack(anchor='w')
+        self.label(self.body, 'This only sets the list of things to draw. Change it whenever you like, or build your own.', fg=MUTED,
+                   font=(FONT, 9)).pack(anchor='w', pady=(2, 10))
+        self.pick = tk.StringVar(value=starters.names()[0])
+        for name, about, *_ in starters.LISTS:
+            row = tk.Frame(self.body, bg=BG)
+            row.pack(anchor='w', fill='x')
+            tk.Radiobutton(row, text=name, value=name, variable=self.pick, bg=BG, fg=TEXT, selectcolor='#ffffff', activebackground=BG,
+                           font=semi(10)).pack(anchor='w')
+            self.label(row, about, fg=MUTED, font=(FONT, 9)).pack(anchor='w', padx=(24, 0), pady=(0, 6))
+        self.label(self.body, 'Have a feature list or geodatabase from your office? Load it under Setup > Feature List.', fg=MUTED,
+                   font=(FONT, 9)).pack(anchor='w', pady=(4, 0))
+        self.ok_cancel('Start')
+
+    def ok(self):
+        self.result = self.pick.get()
+        self.destroy()
+
+
 class BlockDialog(Dialog):
-    """Map settings: the block name, the only thing a map needs."""
+    """Map settings: the block, site or project name, the only thing a map needs."""
 
     def __init__(self, parent, app):
         super().__init__(parent, 'Map settings')
         self.app = app
         self.var = tk.StringVar(value=app.block)
-        self.label(self.body, 'Block name').pack(anchor='w')
+        self.label(self.body, app.job[0]).pack(anchor='w')
         self.first = self.entry(self.body, self.var, 34)
         self.first.pack(anchor='w', ipady=3, pady=(4, 6))
         self.label(self.body, 'Stamped on every markup drawn on this map.', fg=MUTED, font=(FONT, 9)).pack(anchor='w')
@@ -1219,7 +1249,7 @@ class ExportDialog(Dialog):
         super().__init__(parent, title)
         b = self.body
         self.label(b, 'What should go in it?', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(0, 6))
-        texts = {'map': 'Markups on this map', 'block': 'Markups for block %s' % (app.block or '(no block set)'),
+        texts = {'map': 'Markups on this map', 'block': 'Markups for %s %s' % (app.job[1], app.block or '(none set)'),
                  'all': 'The whole library'}
         first = next((k for k in ('map', 'block', 'all') if counts.get(k)), 'all')
         self.scope = tk.StringVar(value=first)
@@ -1261,8 +1291,9 @@ class ImportDialog(Dialog):
         box = ttk.Combobox(top, textvariable=self.by, values=list(self.ways), state='readonly', width=24, font=(FONT, 10))
         box.pack(side='left')
         box.bind('<<ComboboxSelected>>', lambda e: self.fill())
-        self.label(top, 'Block name').pack(side='left', padx=(24, 8))
-        field = next((f for f in self.usable if importer.norm(f) in ('block', 'blockname', 'blockid', 'planlabel', 'cutblock')), None)
+        self.label(top, app.job[0]).pack(side='left', padx=(24, 8))
+        field = next((f for f in self.usable if importer.norm(f) in (
+            'block', 'blockname', 'blockid', 'planlabel', 'cutblock', importer.norm(app.job[0]), importer.norm(app.job[1]))), None)
         self.block = tk.StringVar(value='[%s]' % field if field else app.block or importer.BLANK)
         ttk.Combobox(top, textvariable=self.block, values=self.sources(), width=22, font=(FONT, 10)).pack(side='left')
 
@@ -1445,9 +1476,9 @@ class ChangeDialog(Dialog):
             self.label(b, 'Points, lines and areas are mixed here. Select one kind to change its type.', fg=MUTED,
                        font=(FONT, 9)).grid(row=2, column=1, sticky='w')
         self.label(b, 'Map label').grid(row=3, column=0, sticky='w', pady=4, padx=(0, 14))
-        ttk.Combobox(b, textvariable=self.text, values=(self.SAME, importer.USUAL, importer.NONE, 'Feature type', 'Block name'),
+        ttk.Combobox(b, textvariable=self.text, values=(self.SAME, importer.USUAL, importer.NONE, 'Feature type', app.job[0]),
                      font=(FONT, 10)).grid(row=3, column=1, sticky='we')
-        self.label(b, 'Block name').grid(row=4, column=0, sticky='w', pady=4, padx=(0, 14))
+        self.label(b, app.job[0]).grid(row=4, column=0, sticky='w', pady=4, padx=(0, 14))
         ttk.Combobox(b, textvariable=self.blockv, values=[self.SAME] + ([app.block] if app.block else []),
                      font=(FONT, 10)).grid(row=4, column=1, sticky='we')
         self.more = []
@@ -1503,7 +1534,7 @@ class InventoryDialog(Dialog):
         self.summary = self.label(top, '', fg=TEXT, font=semi(11))
         self.summary.pack(side='left')
         self.group = tk.StringVar(value='Source PDF')
-        box = ttk.Combobox(top, textvariable=self.group, values=('Source PDF', 'Block'), state='readonly', width=14)
+        box = ttk.Combobox(top, textvariable=self.group, values=('Source PDF', self.app.job[1].capitalize()), state='readonly', width=14)
         box.pack(side='right')
         box.bind('<<ComboboxSelected>>', lambda e: self.fill())
         self.label(top, 'Group by').pack(side='right', padx=(0, 8))
@@ -1512,7 +1543,7 @@ class InventoryDialog(Dialog):
         cols = ('n', 'blocks', 'by', 'first', 'last')
         self.tree = ttk.Treeview(holder, columns=cols, height=18, selectmode='extended')
         for key, text, width, anchor in (('#0', 'Source / feature type', 380, 'w'), ('n', 'Markups', 70, 'e'),
-                                         ('blocks', 'Blocks', 150, 'w'), ('by', 'Drawn by', 110, 'w'),
+                                         ('blocks', self.app.job[1].capitalize(), 150, 'w'), ('by', 'Drawn by', 110, 'w'),
                                          ('first', 'First', 90, 'w'), ('last', 'Last edited', 90, 'w')):
             self.tree.heading(key, text=text)
             self.tree.column(key, width=width, anchor=anchor)
@@ -1536,8 +1567,8 @@ class InventoryDialog(Dialog):
 
     # ----- data
     def source_of(self, rec):
-        if self.group.get() == 'Block':
-            return (rec.get('values') or {}).get(sch.block_field(self.app.schema)) or '(no block)'
+        if self.group.get() != 'Source PDF':
+            return (rec.get('values') or {}).get(sch.block_field(self.app.schema)) or '(no %s)' % self.app.job[1]
         return self.app.source_name(rec)
 
     def fill(self):
@@ -1569,7 +1600,7 @@ class InventoryDialog(Dialog):
                 self.rows[child] = [r['id'] for r in recs]
         self.summary.config(text='%s  -  %d markup%s from %d %s' % (
             app.lib.data.get('name') or 'Library', total, '' if total == 1 else 's', len(groups),
-            ('block' if self.group.get() == 'Block' else 'source') + ('' if len(groups) == 1 else 's')))
+            (self.app.job[1] if self.group.get() != 'Source PDF' else 'source') + ('' if len(groups) == 1 else 's')))
         self.note.config(text='Library file: %s' % app.lib.path)
 
     def selected_ids(self):
@@ -1813,6 +1844,7 @@ class Glyph:
         self.updating = False
         self.update_declined = set()    # not asked about again until GlyphPDF is restarted
 
+        self.view = None                # 'map' or 'doc'
         self.build_ui()
         self.refresh_attr_pane(force=True)
         self.refresh_palette()
@@ -1820,10 +1852,11 @@ class Glyph:
         self.update_title()
         root.after_idle(self.restore_window_state)
         root.after(200, self.load_arg)
+        root.after(400, self.take_requests)
         root.after(2500, lambda: self.auto_check(launching=True))
         self.tour = None
-        if not self.settings.get('tour_done') and not self.lib.live():
-            root.after(1200, self.start_tour)       # a new tech, nothing drawn yet
+        if not self.settings.get('tour_done') and not self.lib.live() and self.view == 'map' and len(sys.argv) < 2:
+            root.after(1200, self.first_run)       # a new tech, nothing drawn yet
         root.bind('<FocusIn>', self.on_focus, add='+')
         if self.lib_note:
             root.after(600, lambda: messagebox.showwarning(APP, self.lib_note, parent=self.root))
@@ -1831,6 +1864,11 @@ class Glyph:
     @property
     def block(self):
         return self.pvals.get(sch.block_field(self.schema), '')
+
+    @property
+    def job(self):
+        """(label, word, ask) for what the feature list calls the job: block, site, project..."""
+        return sch.job_field(self.schema)
 
     @property
     def schema(self):
@@ -1858,9 +1896,10 @@ class Glyph:
         style.map('Treeview.Heading', background=[('active', BTN)])
         style.map('Treeview', background=[('selected', BTN_ON)], foreground=[('selected', TEXT)])
         style.map('Contents.Treeview', background=[('selected', BTN_ON)], foreground=[('selected', TEXT)])
-        style.configure('Vertical.TScrollbar', background='#c9ced4', troughcolor='#f3f4f6', bordercolor='#f3f4f6',
-                        arrowcolor='#5b6470', lightcolor='#c9ced4', darkcolor='#c9ced4', relief='flat')
-        style.map('Vertical.TScrollbar', background=[('active', '#aeb5bd')])
+        for bar in ('Vertical.TScrollbar', 'Horizontal.TScrollbar'):
+            style.configure(bar, background='#c9ced4', troughcolor='#f3f4f6', bordercolor='#f3f4f6',
+                            arrowcolor='#5b6470', lightcolor='#c9ced4', darkcolor='#c9ced4', relief='flat')
+            style.map(bar, background=[('active', '#aeb5bd')])
         style.configure('TCombobox', fieldbackground='#ffffff', background='#ffffff', foreground=TEXT,
                         arrowcolor='#3b424a', bordercolor='#c4c9cf', lightcolor='#ffffff', darkcolor='#ffffff',
                         padding=(4, 3))
@@ -1878,6 +1917,7 @@ class Glyph:
         m = tk.Menu(menu, tearoff=0)
         m.add_command(label='Open PDF…', accelerator='Ctrl+O', command=self.open_pdf_dialog)
         m.add_command(label='Save', accelerator='Ctrl+S', command=lambda: self.save(announce=True))
+        m.add_command(label='Print…', accelerator='Ctrl+P', command=self.print_map)
         m.add_separator()
         imp = tk.Menu(m, tearoff=0)
         imp.add_command(label='Shapefile…', command=self.import_shapefile)
@@ -1916,9 +1956,10 @@ class Glyph:
         menu.add_cascade(label='Edit', menu=m)
         m = tk.Menu(menu, tearoff=0)
         m.add_command(label='Feature list…', command=self.edit_feature_list)
-        m.add_command(label='Map settings (block name)…', command=self.edit_block)
+        m.add_command(label='Map settings…', command=self.edit_block)
         m.add_command(label='Georeferencing (UTM zone, control points)…', command=self.project_settings)
         m.add_separator()
+        m.add_command(label='Make GlyphPDF the default PDF program…', command=self.make_default)
         m.add_command(label='Preferences…', command=self.preferences)
         menu.add_cascade(label='Setup', menu=m)
         m = tk.Menu(menu, tearoff=0)
@@ -1928,7 +1969,7 @@ class Glyph:
         m.add_command(label='Check for updates', command=lambda: self.check_updates(silent=False))
         m.add_command(label='About', command=self.show_about)
         menu.add_cascade(label='Help', menu=m)
-        root.config(menu=menu)
+        self.menus = {'map': menu}
 
         # ---- ribbon: a strip of tabs over a band of grouped, icon-topped commands
         ribbon = tk.Frame(root, bg=PANEL2)
@@ -1938,6 +1979,14 @@ class Glyph:
         self.logo_small = self.logo(22)
         tk.Label(tabbar, image=self.logo_small, text=' GlyphPDF', compound='left', bg=PANEL2, fg=TEXT, font=semi(12),
                  padx=14, pady=4).pack(side='left')
+        self.switch = tk.Frame(tabbar, bg=LINE, padx=1, pady=1)
+        self.switch.pack(side='right', padx=12)
+        self.switch_to = {}
+        for name, text, action in (('doc', 'Document', self.switch_document), ('map', 'Map', self.switch_map)):
+            lab = tk.Label(self.switch, text=text, bg=PANEL2, fg=TEXT, font=(FONT, 9), padx=14, pady=3, cursor='hand2')
+            lab.pack(side='left')
+            lab.bind('<Button-1>', lambda e, a=action: a())
+            self.switch_to[name] = lab
         self.update_note = tk.Label(tabbar, bg=BTN_ON, fg=ACCENT, font=semi(9), padx=12, pady=4, cursor='hand2')
         self.update_note.bind('<Button-1>', lambda e: self.on_update_note())
         tk.Frame(ribbon, bg=LINE, height=1).pack(fill='x')
@@ -1946,6 +1995,7 @@ class Glyph:
         self.tab_body.pack_propagate(False)
         tk.Frame(ribbon, bg=LINE, height=1).pack(fill='x')
         self.tabs, self.tab_buttons, self.tab_lines, self.tab = {}, {}, {}, None
+        self.view_tabs, self.view_last, building = {'map': [], 'doc': []}, {'map': 'Map', 'doc': 'Home'}, ['map']
         self.icon_refs = []
         self.ribbon = {}                # ribbon buttons by label, for the walkthrough
 
@@ -1953,7 +2003,7 @@ class Glyph:
             frame = tk.Frame(self.tab_body, bg=PANEL)
             self.tabs[name] = frame
             holder = tk.Frame(tabbar, bg=PANEL2)
-            holder.pack(side='left', padx=2)
+            self.view_tabs[building[0]].append((name, holder))
             lab = tk.Label(holder, text=name, bg=PANEL2, fg=TEXT, font=(FONT, 10), padx=14, pady=5, cursor='hand2')
             lab.pack()
             line = tk.Frame(holder, bg=PANEL2, height=3)
@@ -1991,13 +2041,14 @@ class Glyph:
                     b.config(bg=PANEL, highlightbackground=PANEL)
             b.bind('<Enter>', enter)
             b.bind('<Leave>', leave)
-            self.ribbon[label] = b
+            self.ribbon.setdefault(label, b)
             return b
 
         t = add_tab('Map')
         g = group(t, 'Document')
         rbtn(g, 'open', 'Open PDF', self.open_pdf_dialog, True)
         rbtn(g, 'import', 'Import', self.import_menu)
+        rbtn(g, 'print', 'Print', self.print_map)
         g = group(t, 'Navigate')
         self.pan_btn = rbtn(g, 'explore', 'Explore', lambda: self.set_mode('pan'))
         rbtn(g, 'zoom_in', 'Zoom In', lambda: self.zoom_by(1.25))
@@ -2057,7 +2108,6 @@ class Glyph:
         rbtn(g, 'gear', 'Preferences', self.preferences)
         rbtn(g, 'update', 'Updates', lambda: self.check_updates(silent=False))
         rbtn(g, 'help', 'How To Use', self.show_help)
-        self.show_tab('Map')
         self.snap_btn.config(bg=BTN_ON if self.snap_on.get() else PANEL)
 
         # ---- status bar
@@ -2074,12 +2124,14 @@ class Glyph:
         self.warn_label = tk.Label(root, text='', bg=WARN, fg='#5c4500', anchor='w', padx=12, pady=6, font=(FONT, 9))
 
         self.main = tk.Frame(root, bg=LINE)
-        self.main.pack(fill='both', expand=True)
         side = tk.Frame(self.main, bg=PANEL2, width=320)
         side.pack(side='left', fill='y', padx=(0, 1))
         side.pack_propagate(False)
-        tk.Label(side, text='Contents', bg=PANEL2, fg=TEXT, font=semi(11),
-                 anchor='w', padx=12, pady=8).pack(fill='x')
+        tk.Label(side, text='Map markup', bg=PANEL2, fg=TEXT, font=semi(11),
+                 anchor='w', padx=12).pack(fill='x', pady=(8, 0))
+        self.list_label = tk.Label(side, text='', bg=PANEL2, fg=ACCENT, font=(FONT, 9), anchor='w', padx=12, cursor='hand2')
+        self.list_label.pack(fill='x', pady=(0, 6))
+        self.list_label.bind('<Button-1>', self.list_menu)
         tk.Frame(side, bg=LINE, height=1).pack(fill='x')
         self.block_label = tk.Label(side, text='', bg=PANEL2, fg=ACCENT, font=(FONT, 9), anchor='w',
                                     padx=12, cursor='hand2')
@@ -2148,24 +2200,113 @@ class Glyph:
         c.bind('<ButtonRelease-2>', self.on_pan_end)
         c.bind('<ButtonPress-3>', self.on_right)
         c.bind('<Leave>', lambda e: self.coords.config(text=''))
-        root.bind('<Control-o>', lambda e: self.open_pdf_dialog())
-        root.bind('<Control-s>', lambda e: self.save(announce=True))
-        root.bind('<Control-i>', lambda e: self.show_inventory())
-        root.bind('<Key-m>', lambda e: None if self.typing() else self.toggle_map_only())
-        root.bind('<Prior>', lambda e: self.go_page(-1))
-        root.bind('<Next>', lambda e: self.go_page(1))
-        root.bind('<Control-e>', lambda e: self.share_zip())
-        root.bind('<Control-z>', lambda e: None if self.typing() else self.undo())
-        root.bind('<Control-y>', lambda e: None if self.typing() else self.redo())
-        root.bind('<Escape>', lambda e: self.on_escape())
-        root.bind('<Return>', lambda e: None if self.typing() else self.on_enter())
-        root.bind('<BackSpace>', lambda e: None if self.typing() else self.on_backspace())
-        root.bind('<Delete>', lambda e: None if self.typing() else self.delete_selected())
-        root.bind('<F1>', lambda e: self.show_help())
-        root.bind('<KeyPress-space>', lambda e: None if self.typing() else self.set_space(True))
-        root.bind('<KeyRelease-space>', lambda e: self.set_space(False))
+        map_keys = {
+            '<Control-o>': (False, lambda: self.open_pdf_dialog()),
+            '<Control-s>': (False, lambda: self.save(announce=True)),
+            '<Control-i>': (False, lambda: self.show_inventory()),
+            '<Key-m>': (True, self.toggle_map_only),
+            '<Prior>': (False, lambda: self.go_page(-1)),
+            '<Next>': (False, lambda: self.go_page(1)),
+            '<Control-e>': (False, lambda: self.share_zip()),
+            '<Control-z>': (True, lambda: self.undo()),
+            '<Control-y>': (True, lambda: self.redo()),
+            '<Escape>': (False, lambda: self.on_escape()),
+            '<Return>': (True, lambda: self.on_enter()),
+            '<BackSpace>': (True, lambda: self.on_backspace()),
+            '<Delete>': (True, lambda: self.delete_selected()),
+            '<F1>': (False, lambda: self.show_help()),
+            '<KeyPress-space>': (True, lambda: self.set_space(True)),
+            '<KeyRelease-space>': (False, lambda: self.set_space(False)),
+            '<Control-p>': (False, self.print_map)}
+        kit = types.SimpleNamespace(APP=APP, FONT=FONT, BG=BG, PANEL=PANEL, PANEL2=PANEL2, LINE=LINE, CANVAS=CANVAS, TEXT=TEXT, MUTED=MUTED,
+                                    ACCENT=ACCENT, BTN_ON=BTN_ON, semi=semi, make_button=make_button, Dialog=Dialog)
+        kit.__dict__.update(docactions.make_dialogs(kit))
+        self.kit = kit
+        self.docs = docview.DocView(self, kit, root)
+        building[0] = 'doc'
+        self.docs.ribbon(add_tab, group, rbtn)
+        self.menus['doc'] = self.docs.menu()
+        doc_keys = {k: (False, f) for k, f in self.docs.keys().items()}
+        doc_keys.update({k: (True, f) for k, f in self.docs.plain_keys().items()})
+        doc_keys['<Control-o>'] = map_keys['<Control-o>']
+        self.key_maps = {'map': map_keys, 'doc': doc_keys}
+        for seq in set(map_keys) | set(doc_keys):
+            root.bind(seq, lambda e, s=seq: self.on_key(s))
+        self.set_view(self.settings.get('view') if self.settings.get('view') in ('map', 'doc') else 'map')
 
     # ------------------------------------------------------- ribbon / panes
+    def on_key(self, seq):
+        """A shortcut, for whichever view is showing. Plain keys stay with a text box that has the keyboard."""
+        plain, action = self.key_maps[self.view].get(seq, (False, None))
+        if action and not (plain and self.typing()):
+            action()
+
+    def set_view(self, view):
+        """Show the map side or the document side of the window."""
+        if view == self.view:
+            return
+        if self.view == 'map':
+            self.finish_draft()
+            self.set_mode('pan')
+            self.warn_label.pack_forget()
+        if self.view:
+            self.view_last[self.view] = self.tab
+        if self.view == 'doc':
+            self.docs.stop_editor()
+        first, self.view = self.view is None, view
+        self.settings['view'] = view
+        for v, tabs in self.view_tabs.items():
+            for _, holder in tabs:
+                holder.pack_forget()
+                if v == view:
+                    holder.pack(side='left', padx=2)
+        for v, frame in (('map', self.main), ('doc', self.docs.frame)):
+            frame.pack_forget()
+            if v == view:
+                frame.pack(fill='both', expand=True)
+        for v, lab in self.switch_to.items():
+            lab.config(bg=BTN_ON if v == view else PANEL2, fg=ACCENT if v == view else TEXT, font=semi(9) if v == view else (FONT, 9))
+        self.root.config(menu=self.menus[view])
+        self.show_tab(self.view_last[view])
+        self.coords.config(text='')
+        if first:
+            return
+        if view == 'map':
+            self.update_georef_banner()
+            self.zoom_label.config(text='%d%%' % round(self.scale * 100))
+            self.set_status()
+        else:
+            self.docs.status()
+            self.docs.refresh()
+        self.update_title()
+
+    def switch_document(self):
+        """Look at the open map as a plain document."""
+        if self.view == 'map':
+            if self.doc and not any(docactions.same_file(t.d.path, self.pdf_path) for t in self.docs.tabs):
+                self.save()
+                self.open_as(self.pdf_path, 'doc')
+            else:
+                self.set_view('doc')
+
+    def switch_map(self):
+        if self.view == 'doc':
+            t = self.docs.tab
+            if t and not (self.doc and docactions.same_file(t.d.path, self.pdf_path)):
+                self.docs.to_map()
+            else:
+                self.set_view('map')
+
+    def open_as(self, path, view):
+        """Open a file in the view the person asked for, and remember that for this file."""
+        views = {k: v for k, v in (self.settings.get('views') or {}).items() if k != os.path.abspath(path)}
+        views[os.path.abspath(path)] = view
+        self.settings['views'] = dict(list(views.items())[-200:])
+        if view == 'map':
+            self.open_map(path)
+        else:
+            self.open_document(path)
+
     def typing(self):
         """True while the keyboard belongs to a text box, so map shortcuts must stay out of the way."""
         try:
@@ -2199,7 +2340,7 @@ class Glyph:
         self.redraw()
 
     def focus_contents(self):
-        self.set_status('Create: click a feature type in the Contents pane, then draw it on the map.')
+        self.set_status('Create: click a feature type in the list on the left, then draw it on the map.')
         self.palette.focus_set()
 
     def toggle_snap(self):
@@ -2431,6 +2572,9 @@ class Glyph:
             if not messagebox.askyesno(APP, 'The library could not be saved. Close anyway and lose the last changes?',
                                        parent=self.root):
                 return
+        if not self.docs.close_all():
+            self.relaunch = False
+            return
         try:
             maximized = self.root.state() == 'zoomed'
             self.settings['maximized'] = maximized
@@ -2472,12 +2616,15 @@ class Glyph:
 
     def update_title(self):
         lib = self.lib.data.get('name') or ''
-        if not self.doc:
+        if self.view == 'doc':
+            t = self.docs.tab
+            self.root.title('%s%s — %s' % ('● ' if t.d.dirty else '', t.name, APP) if t else APP)
+        elif not self.doc:
             self.root.title('%s — %s' % (lib, APP))
         else:
             self.root.title('%s — %s — %s' % (os.path.basename(self.pdf_path), lib, APP))
-        self.block_label.config(text=('Block: %s' % self.block) if self.block else
-                                ('Set block name…' if self.doc else ''))
+        self.block_label.config(text=('%s: %s' % (self.job[1].capitalize(), self.block)) if self.block else
+                                ('Set %s…' % self.job[0].lower() if self.doc else ''))
 
     def mark_dirty(self):
         """Something changed: write it to the library shortly (saves are cheap and atomic)."""
@@ -2487,6 +2634,8 @@ class Glyph:
         self.save_job = self.root.after(1500, self.save)
 
     def set_status(self, text=None):
+        if self.view == 'doc':
+            return                          # the document side writes its own
         if text is None:
             if not self.doc:
                 text = 'Open a PDF to start. Markups already in the library appear on any map that overlaps them.'
@@ -2764,7 +2913,7 @@ class Glyph:
 
     def on_focus(self, e):
         """Coming back to this window: pick up markups drawn in another one."""
-        if e.widget is not self.root or self.draft or self.drag_vertex is not None:
+        if e.widget is not self.root or self.view != 'map' or self.draft or self.drag_vertex is not None:
             return
         try:
             self.apply_attr_pane()
@@ -2986,7 +3135,59 @@ class Glyph:
         self.filter_var.set(FILTERS[self.view_filter])
         self.show_filter_state()
 
+    def view_for(self, path):
+        """'map' for a PDF that knows where it is on the ground (or was given control points or markups here), else 'doc'."""
+        chosen = (self.settings.get('views') or {}).get(os.path.abspath(path))
+        if chosen in ('map', 'doc'):
+            return chosen
+        try:
+            doc = pdfdoc.Doc(path)
+        except (OSError, ValueError):
+            return 'doc'                    # which asks for the password, or says what is wrong
+        try:
+            if pdfsave.embedded(doc):
+                return 'map'
+            fp = library.fingerprint(path)
+            if (self.lib.data['docs'].get(fp) or {}).get('gcps') or any(r.get('doc') == fp for r in self.lib.live()):
+                return 'map'
+            return 'map' if any(geo.read_page_georefs(doc, i) for i in range(min(doc.page_count, 12))) else 'doc'
+        except Exception:
+            return 'doc'
+        finally:
+            doc.close()
+
     def open_pdf(self, path):
+        """Open a PDF in the view that suits it."""
+        if self.view_for(path) == 'map':
+            self.open_map(path)
+        else:
+            self.open_document(path)
+
+    def open_document(self, path):
+        self.set_view('doc')
+        return self.docs.open(path)
+
+    def take_requests(self):
+        """Files opened from Explorer while this window is up come here as tabs. A second map gets its own window."""
+        def willing(path):
+            return not self.root.grab_current() and os.path.isfile(path) and not (self.doc and self.view_for(path) == 'map')
+        try:
+            instance.answer(self.spool(), willing, lambda path: self.root.after(1, lambda: (self.come_forward(), self.open_pdf(path))))
+        except OSError:
+            pass
+        self.root.after(350, self.take_requests)
+
+    def spool(self):
+        return os.path.join(os.path.dirname(self.settings_path), 'open')
+
+    def come_forward(self):
+        if self.root.state() == 'iconic':
+            self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
+    def open_map(self, path):
+        self.set_view('map')
         self.finish_draft()
         self.save()
         try:
@@ -2999,6 +3200,7 @@ class Glyph:
         except OSError as exc:
             messagebox.showerror(APP + ' — Open failed', str(exc), parent=self.root)
             return
+        self.docs.remember(path)
         self.features, self.view_sig, self.view_pts = [], {}, {}
         self.take_carried()
         self.after_open()
@@ -3030,7 +3232,7 @@ class Glyph:
         self.base_cache = None
 
     def ask_block(self):
-        if self.doc and not self.block and self.page_georefs():
+        if self.doc and not self.block and self.job[2] and self.page_georefs():
             self.edit_block()
 
     def edit_block(self):
@@ -3327,7 +3529,7 @@ class Glyph:
 
     def review(self, feats, action='Send anyway'):
         """Show what looks unfinished. True to carry on."""
-        found = checks.review(feats, self.schema['layers'], sch.block_field(self.schema))
+        found = checks.review(feats, self.schema['layers'], sch.block_field(self.schema), self.job)
         return not found or bool(ReviewDialog(self.root, self, found, action).run())
 
     def check_markups(self):
@@ -3335,7 +3537,7 @@ class Glyph:
         self.finish_draft()
         self.apply_attr_pane()
         feats = self.export_set('map' if self.doc else 'all')[0]
-        if feats and self.review(feats, None) and not checks.review(feats, self.schema['layers'], sch.block_field(self.schema)):
+        if feats and self.review(feats, None) and not checks.review(feats, self.schema['layers'], sch.block_field(self.schema), self.job):
             messagebox.showinfo(APP, 'Nothing looks unfinished in %d markup%s.' % (len(feats), '' if len(feats) == 1 else 's'),
                                 parent=self.root)
         elif not feats:
@@ -3426,7 +3628,7 @@ class Glyph:
                     f['attrs'].pop(importer.LABEL, None)
                 else:
                     f['attrs'][importer.LABEL] = {importer.NONE: '', 'Feature type': lyr['name'],
-                                                  'Block name': (f.get('values') or {}).get(block, '')}.get(text, text)
+                                                  self.job[0]: (f.get('values') or {}).get(block, '')}.get(text, text)
         self.resize_slopes()
         self.update_counts()
         self.attr_for = None
@@ -3548,15 +3750,8 @@ class Glyph:
                 n, '' if n == 1 else 's', path), parent=self.root):
             self.reveal(path)
 
-    def save_pdf(self):
-        """A copy of this PDF with the markups drawn in and carried as data. Georeferencing stays."""
-        self.finish_draft()
-        if not self.doc:
-            messagebox.showinfo(APP, 'Open a PDF first.', parent=self.root)
-            return
-        self.apply_attr_pane()
-        self.flush_view()
-        self.save()
+    def gather(self):
+        """Every visible markup by page: ({page: [(layer, points, label)]}, ids, pages placed with control points)."""
         layers = {l['id']: l for l in self.schema['layers']}
         pages, ids, placed = {}, set(), {}
         keep = {k: getattr(self, k) for k in ('page_index', 'features', 'view_sig', 'view_pts', 'undo_stack',
@@ -3577,6 +3772,48 @@ class Glyph:
         finally:
             for k, v in keep.items():
                 setattr(self, k, v)
+        return pages, ids, placed
+
+    def print_map(self):
+        """Print the map with what shows on it."""
+        self.finish_draft()
+        if not self.doc:
+            messagebox.showinfo(APP, 'Open a PDF first.', parent=self.root)
+            return
+        self.apply_attr_pane()
+        self.flush_view()
+        pages, ids, placed = self.gather()
+        tmp = doc = None
+        try:
+            if ids:
+                handle, tmp = tempfile.mkstemp('.pdf')
+                os.close(handle)
+                pdfsave.save_copy(self.pdf_path, tmp, pages, {'format': pdfsave.FORMAT, 'version': 1, 'fp': self.fp, 'record': {}, 'library': ''}, placed)
+                doc = pdfdoc.Doc(tmp)
+            use = doc or self.doc
+            docactions.send(self, self.kit, os.path.basename(self.pdf_path), [
+                use.size(i) + (lambda s, box, n=i: use.render(n, s, box),) for i in range(use.page_count)], self.page_index)
+        except Exception as exc:
+            messagebox.showerror(APP, 'The map could not be prepared for printing.\n\n%s' % exc, parent=self.root)
+        finally:
+            if doc:
+                doc.close()
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
+    def save_pdf(self):
+        """A copy of this PDF with the markups drawn in and carried as data. Georeferencing stays."""
+        self.finish_draft()
+        if not self.doc:
+            messagebox.showinfo(APP, 'Open a PDF first.', parent=self.root)
+            return
+        self.apply_attr_pane()
+        self.flush_view()
+        self.save()
+        pages, ids, placed = self.gather()
         if not ids:
             messagebox.showinfo(APP, 'There are no visible markups on this PDF to save.', parent=self.root)
             return
@@ -3894,7 +4131,71 @@ class Glyph:
             self.swatches[key] = ImageTk.PhotoImage(icons.checkbox(state[0], 16, state[1]))
         return self.swatches[key]
 
+    # ---- which feature list is in use
+    def lists_folder(self):
+        return os.path.join(os.path.dirname(self.settings_path), 'lists')
+
+    def own_lists(self):
+        """Lists set aside on this computer when another one was chosen: {name: path}."""
+        out = {}
+        try:
+            for f in sorted(os.listdir(self.lists_folder())):
+                if f.endswith('.gfl'):
+                    out[os.path.splitext(f)[0]] = os.path.join(self.lists_folder(), f)
+        except OSError:
+            pass
+        return out
+
+    def keep_list(self):
+        """Set the current list aside before another takes its place, unless it is a ready-made one as it came."""
+        now = self.schema
+        bare = lambda s: [dict(l, id='') for l in s['layers']]
+        if now['name'] in starters.names() and not now['databases'] and bare(starters.build(now['name'])) == bare(now):
+            return
+        os.makedirs(self.lists_folder(), exist_ok=True)
+        name = re.sub(r'[^\w .()-]+', '_', now['name']).strip(' .') or 'My list'
+        if name in starters.names():
+            name += ' (mine)'
+        sch.save(now, os.path.join(self.lists_folder(), name + '.gfl'))
+
+    def list_menu(self, e=None):
+        m = tk.Menu(self.root, tearoff=0)
+        mine = self.own_lists()
+        for n in starters.names():
+            m.add_command(label=('✓  ' if n == self.schema['name'] else '     ') + n, command=lambda n=n: self.use_list(starters.build(n)))
+        if mine:
+            m.add_separator()
+            for n, path in mine.items():
+                m.add_command(label='     ' + n, command=lambda p=path: self.use_list_file(p))
+        m.add_separator()
+        m.add_command(label='Build or change a list…', command=self.edit_feature_list)
+        m.tk_popup(self.list_label.winfo_rootx() + 12, self.list_label.winfo_rooty() + self.list_label.winfo_height())
+
+    def use_list_file(self, path):
+        try:
+            self.use_list(sch.load(path))
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(APP, 'That list could not be read.\n\n%s' % exc, parent=self.root)
+
+    def use_list(self, new):
+        """Switch to another feature list. Types that already have markups stay, whatever list they came from."""
+        self.finish_draft()
+        self.apply_attr_pane()
+        self.flush_view()
+        try:
+            self.keep_list()
+        except OSError as exc:
+            if not messagebox.askyesno(APP, 'Your current list could not be set aside (%s). Switch anyway and lose it?' % exc, parent=self.root):
+                return
+        merged, id_map = sch.merge_keep_used(new, self.schema, set(self.lib.counts_by_layer()))
+        self.take_list(sch.normalise(merged), id_map)
+        self.set_status('Now using the %s list.   Your markups are all still here.' % self.schema['name'])
+
     def refresh_palette(self):
+        self.list_label.config(text='List: %s  ▾' % self.schema['name'])
+        FILTERS['block'] = 'Show: current %s only' % self.job[1]
+        self.filter_box.config(values=list(FILTERS.values()))
+        self.filter_var.set(FILTERS[self.view_filter])
         self.palette.unbind('<<TreeviewSelect>>')
         for iid in self.palette.get_children():     # remember which groups were folded
             self.group_open[iid] = bool(self.palette.item(iid, 'open'))
@@ -3990,7 +4291,9 @@ class Glyph:
             for k, n in self.lib.counts_by_layer().items():
                 counts[ids.get(k, k)] = counts.get(ids.get(k, k), 0) + n
             used = counts
-        new, id_map = result
+        self.take_list(*result)
+
+    def take_list(self, new, id_map):
         self.lib.remap_layers(id_map)
         self.schema = new
         self.save()
@@ -4002,6 +4305,9 @@ class Glyph:
         if self.doc:
             self.load_view()        # re-reads positions, so a changed arrow length never moves a point
         self.refresh_palette()
+        self.update_title()
+        self.attr_for = None
+        self.refresh_attr_pane(force=True)
         self.redraw()
 
     def project_settings(self):
@@ -4827,9 +5133,31 @@ class Glyph:
         self.project_settings()
 
     # ---------------------------------------------------------------- help
+    def make_default(self):
+        """Windows only lets the person choose this, so open the page where it is done."""
+        if sys.platform != 'win32':
+            messagebox.showinfo(APP, 'This is set in Windows Settings.', parent=self.root)
+            return
+        if messagebox.askokcancel(APP, 'Windows Settings will open on GlyphPDF.\n\nClick .pdf there and choose GlyphPDF. From then on, '
+                                  'double-clicking a PDF opens it here.', parent=self.root):
+            try:
+                os.startfile('ms-settings:defaultapps?registeredAppMachine=GlyphPDF')
+            except OSError as exc:
+                messagebox.showerror(APP, 'Settings could not be opened (%s). Look for "Default apps" in Windows Settings.' % exc, parent=self.root)
+
+    def first_run(self):
+        """A new person: what kind of work is this? Then the walkthrough."""
+        if self.docs.tabs or self.doc:
+            return
+        name = StartDialog(self.root, self.schema['name']).run()
+        if name and name != self.schema['name']:
+            self.use_list(starters.build(name))
+        self.start_tour()
+
     def start_tour(self):
         if self.tour:
             return
+        self.set_view('map')
 
         def done():
             self.tour = None
@@ -4855,12 +5183,12 @@ class Glyph:
     def show_help(self):
         text = (
             'MARKING UP A MAP\n'
-            '1.  Open PDF. For a logging plan map, enter the block name when asked.\n'
+            '1.  Open PDF. If your list asks for a block, site or project name, enter it.\n'
             '2.  Click a feature in the list on the left, then draw it on the map.\n'
             '       Point: one click.     Line / polygon: click each corner; double-click or Enter to finish.\n'
             '       Slope arrow: draw a short line pointing downslope. It becomes one point at the\n'
             '       middle of the line, turned to that direction.\n'
-            '       Slope %, FC number and the like go in the Attributes pane on the right, any time.\n'
+            '       Names, numbers and notes go in the Attributes pane on the right, any time.\n'
             '3.  There is nothing to save: every change goes into the library straight away.\n'
             '4.  Share export makes one ZIP to send to the office.\n\n'
             'THE LIBRARY\n'
@@ -4897,7 +5225,7 @@ class Glyph:
             tk.Label(p, image=self.logo_big, bg=BG).pack(pady=(4, 10), padx=60)
         tk.Label(p, text='GlyphPDF', font=semi(22), bg=BG, fg=TEXT).pack()
         tk.Label(p, text='Version %s' % VERSION, font=semi(11), bg=BG, fg=ACCENT).pack(pady=(2, 2))
-        tk.Label(p, text='PDF viewer and logging plan markup', font=(FONT, 10), bg=BG, fg=MUTED).pack(pady=(0, 14))
+        tk.Label(p, text='PDF viewer, map markup and field mapping', font=(FONT, 10), bg=BG, fg=MUTED).pack(pady=(0, 14))
         tk.Frame(p, height=1, bg=LINE).pack(fill='x', pady=(0, 14))
         tk.Label(p, text='ATLAS Projects', font=semi(13), bg=BG, fg=TEXT).pack()
         tk.Label(p, text='Justin Fedick', font=(FONT, 10), bg=BG, fg='#3b424a').pack(pady=(0, 14))
@@ -4911,6 +5239,10 @@ class Glyph:
         dlg.run()
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1].lower().endswith('.pdf') and os.path.isfile(sys.argv[1]):
+        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
+        if instance.hand_over(os.path.join(base, 'ATLAS Projects', 'Glyph', 'open'), os.path.abspath(sys.argv[1])):
+            return                          # a window that was already up has taken it
     root = tk.Tk()
     resolve_fonts(root)
     Glyph(root)

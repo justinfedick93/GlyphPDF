@@ -137,6 +137,24 @@ GeoPackage was checked with GDAL, not ArcGIS. Exports never show a database's ow
 they are Logging Plan 1, Logging Plan 2 and so on, in the order of the feature list. The shapefiles are the fallback;
 their field names stop at 10 characters and the export README lists each one.
 
+IMPORTING KML, KMZ AND SHAPEFILES
+Map > Import reads the file and lists what is in it, one row per folder, colour, name or
+any field. Each row shows how it looks in the file and what it will become:
+- a type from your feature list, with that type's symbol (guessed from the name when it is
+  clear: "Prop Perm Rds" is Proposed Permanent Road);
+- a new type that keeps the file's colour, width and fill;
+- or nothing, with Don't import.
+Select several rows (Ctrl, Shift or Ctrl+A) to set them together. The label on the map and
+each detail can come from the name, the folder or a field, or be typed once for all. The
+choices are remembered for the next file with the same row names. Only what you choose is
+kept; other fields in the file are not. Shapes already in the library at the same spot are
+not added again. Holes in areas, linked files and picture overlays are left out, and it says so.
+With more than 1,500 markups in view, labels that would pile up are skipped until you zoom in.
+
+CHANGING MANY AT ONCE
+Edit > Select Many: click markups or drag a box. Same Type adds the rest of that type on the
+map. Change sets the type, label, block or details of all of them; Ctrl+Z puts them back.
+
 SELECT EXPORT
 Share > Select Export sends only part of a map. Click markups to add or remove them, or
 drag a box to add everything it touches, then Export ZIP or Export KMZ in the bar at the
@@ -213,6 +231,7 @@ FILES
 app.py          the program             geo.py        GeoPDF reading + projections
 library.py      the shape library       schema.py     feature lists
 symbols.py      map symbology           export.py     GeoPackage / shapefile / ZIP
+importer.py     sorting and matching imported shapes
 gpkg.py         GeoPackage writer       interchange.py  KML/KMZ + shapefile import
 icons.py        toolbar icons           glyph.ico / glyph.png  application icon
 updater.py      update check + install  make_release.py writes latest.json

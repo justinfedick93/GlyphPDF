@@ -114,7 +114,7 @@ class Window(unittest.TestCase):
         self.app.on_release(at[1])
         self.pump()
 
-    def test_35_select_export(self):
+    def test_6_select_export(self):
         a = self.app
         one, two = self.draw('Den', (700, 500)), self.draw('Den', (740, 500))
         self.draw('Falling Corner', (900, 600))
@@ -138,6 +138,41 @@ class Window(unittest.TestCase):
         self.assertEqual([list(p) for p in next(f for f in a.features if f['id'] == one['id'])['pts']], where)
         a.on_escape()
         self.assertEqual((a.mode, a.picked), ('pan', set()))
+
+    def test_7_import_and_change_many(self):
+        a = self.app
+        path = maps.kml(os.path.join(HOME, 'recce.kml'))
+        program.filedialog.askopenfilename = lambda **k: path
+        seen = []
+
+        def answer(dlg, focus=None):
+            dlg.update()
+            row = next(i for i, (r, _) in enumerate(dlg.rows) if r['label'] == 'Cutblock outline')
+            dlg.tree.selection_set(str(row))
+            dlg.update()
+            dlg.rows[row][1] = program.importer.choose(dlg.rows[row][0], next(
+                l['id'] for l in a.schema['layers'] if l['name'] == 'Block Boundary'), dlg.shapes, a.schema)
+            seen.append(len(dlg.rows))
+            dlg.ok()
+            return dlg.result
+        program.ImportDialog.run = answer
+        n = len(a.features)
+        a.import_kml()
+        self.assertEqual((seen, len(a.features) - n), ([5], 6), self.said[-1])
+        a.import_kml()                                                  # the same file again adds nothing
+        self.assertEqual(len(a.features) - n, 6, self.said[-1])
+        a.pick_export()
+        tape = next(f for f in a.features if a.layer(f['layer'])['name'] == 'Flagging')
+        a.picked = {tape['id']}
+        a.pick_same()
+        trail = next(l for l in a.schema['layers'] if l['name'] == 'Existing Trail')
+        program.ChangeDialog.run = lambda dlg, focus=None: (dlg.to.set('Existing Trail'), dlg.fill(), dlg.text.set('Tape'), dlg.ok(), dlg.result)[-1]
+        a.pick_change()
+        tape = next(f for f in a.features if f['id'] == tape['id'])
+        self.assertEqual((tape['layer'], a.label_for(tape, trail)), (trail['id'], 'Tape'))
+        a.undo()
+        self.assertNotEqual(next(f for f in a.features if f['id'] == tape['id'])['layer'], trail['id'])
+        a.set_mode('pan')
 
     def test_4_walkthrough(self):
         self.app.start_tour()

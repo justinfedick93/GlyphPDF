@@ -13,6 +13,7 @@ import maps
 import checks
 import export
 import geo
+import importer
 import interchange
 import library
 import listbuild
@@ -20,6 +21,7 @@ import pdfdoc
 import pdfsave
 import schema as sch
 import sourcedb
+import symbols
 
 
 def layer(name):
@@ -212,6 +214,71 @@ class Exports(Folder):
         self.assertEqual((back['layers'], notes), (SCHEMA['layers'], []))
         listbuild.write_template(self.path('t.csv'))
         self.assertEqual(len(listbuild.read_template(self.path('t.csv'))[0]['layers']), len(listbuild.EXAMPLES))
+
+
+class Importing(Folder):
+    def plan(self, shapes, rules=None):
+        by = importer.best_way(shapes, SCHEMA, rules or {})
+        matches = [interchange.match_layer(s, SCHEMA) for s in shapes]
+        return [(r, importer.start(r, shapes, SCHEMA, rules or {}, matches)) for r in importer.rows(shapes, by)], matches
+
+    def test_reads_looks_and_tables(self):
+        notes = []
+        shapes = interchange.read_kml(maps.kml(self.path('a.kml')), notes)
+        by = {s['folder']: s for s in shapes}
+        self.assertEqual(by['Flagging']['color'], '#ff69b4')
+        self.assertEqual(by['Falling Corners']['color'], '#ffe600')
+        self.assertEqual((by['Cutblock outline']['color'], by['Cutblock outline']['fill']), ('#55ff00', '#55ff00'))
+        self.assertEqual(by['Slopes']['attrs'], {'PCT': '47%', 'Azimuth': '90', 'BLOCK': 'K7'})
+        self.assertIn('link', ' '.join(notes))
+
+    def test_guesses_then_builds(self):
+        shapes = interchange.read_kml(maps.kml(self.path('a.kml')))
+        plan, matches = self.plan(shapes)
+        names = {l['id']: l['name'] for l in SCHEMA['layers']}
+        to = {r['label']: names.get(s['to'], s['to']) for r, s in plan}
+        self.assertEqual(to, {'Falling Corners': 'Falling Corner', 'Slopes': 'Slope Arrow', 'Prop Perm Rds': 'Proposed Permanent Road',
+                              'Cutblock outline': 'Block Boundary', 'Flagging': importer.NEW})
+        for i, (row, s) in enumerate(plan):
+            if row['label'] == 'Slopes':
+                self.assertEqual((s['angle'], s['fields']), ('[Azimuth]', {'SLOPE': '[PCT]'}))
+            if row['label'] == 'Cutblock outline':
+                s['label'] = importer.NAME
+        recs, added, notes = importer.build(shapes, plan, SCHEMA, matches, '[BLOCK]')
+        self.assertEqual([l['name'] for l in added], ['Flagging'])
+        self.assertEqual((added[0]['color'], added[0]['width']), ('#ff69b4', 2.0))
+        got = {names.get(r['layer'], 'new'): r for r in recs}
+        self.assertEqual(got['Falling Corner']['attrs']['FC_NUM'], '2')
+        self.assertEqual(got['Proposed Permanent Road']['attrs']['ROAD_NO'], 'Spur 12')
+        self.assertEqual(got['Block Boundary']['attrs'][importer.LABEL], 'K7')
+        self.assertEqual((got['Slope Arrow']['attrs']['SLOPE'], got['Slope Arrow']['values']), ('47', {'Block': 'K7'}))
+        (x0, y0), (x1, y1) = got['Slope Arrow']['pts']
+        self.assertTrue(x1 > x0 and abs(y1 - y0) < 1e-9)                # azimuth 90 points east
+        rules = {importer.rule_key(r): importer.rule(r, s, SCHEMA) for r, s in plan}
+        self.assertEqual([(s['to'], s['fields'], s['label']) for _, s in self.plan(shapes, rules)[0]],
+                         [(s['to'], s['fields'], s['label']) for _, s in plan])
+
+    def test_names_people_type(self):
+        for text, geom, want in (('FC', 'point', 'Falling Corner'), ('WTRA', 'polygon', 'Wildlife Tree Reserve'), ('Ex. Rds', 'line', 'Existing Road'),
+                                 ('landing', 'point', None), ('Road', 'line', None), ('Notes', 'point', None), ('culverts - existing', 'point', 'Existing Culvert'),
+                                 ('Boundary', 'polygon', 'Block Boundary'), ('Proposed Temp Road', 'line', 'Proposed Temporary Road'), ('', 'line', None)):
+            got = importer.suggest(text, geom, SCHEMA)
+            self.assertEqual(got and got['name'], want, text)
+
+    def test_our_own_kmz_comes_back_whole(self):
+        mine = features()
+        mine[1]['attrs'] = dict(mine[1]['attrs'], MAP_LABEL='Look here')
+        interchange.write_kmz(self.path('x.kmz'), 'T1', SCHEMA['layers'], mine, lambda f, l: '')
+        shapes = interchange.read_kml(self.path('x.kmz'))
+        plan, matches = self.plan(shapes)
+        self.assertEqual({s['to'] for _, s in plan}, {importer.AUTO})
+        recs, added, _ = importer.build(shapes, plan, SCHEMA, matches)
+        self.assertEqual((sorted(r['layer'] for r in recs), added), (sorted(f['layer'] for f in mine), []))
+        self.assertIn('Look here', [r['attrs'].get('MAP_LABEL') for r in recs])
+
+    def test_label_spot_is_inside(self):
+        x, y = symbols.inside_point([(0, 0), (30, 0), (30, 30), (20, 30), (20, 10), (10, 10), (10, 30), (0, 30)])
+        self.assertTrue(0 < x < 30 and (y < 10 or x < 10 or x > 20), (x, y))
 
 
 class Checks(unittest.TestCase):

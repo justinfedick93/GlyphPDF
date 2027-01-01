@@ -36,6 +36,10 @@ SELECT = (100, 215, 244, 255)
 _fonts = {}
 
 
+class OwnLabel(str):
+    """A label given to one markup, drawn even on types that normally show none."""
+
+
 def font(px):
     px = max(6, int(round(px)))
     if px not in _fonts:
@@ -341,11 +345,11 @@ class Painter:
         if abs(angle) > 0.5:
             tile = tile.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
         px, py = int(round(cx - tile.size[0] / 2)), int(round(cy - tile.size[1] / 2))
-        # paste clips at the edges; composite through a scratch layer so the halo blends properly
-        layer = Image.new('RGBA', self.img.size, (0, 0, 0, 0))
-        layer.paste(tile, (px, py))
-        self.img = Image.alpha_composite(self.img, layer)
-        self.d = ImageDraw.Draw(self.img)
+        # blend only the piece that is on the picture: whole-picture blending is far too slow for thousands of labels
+        x0, y0 = max(0, -px), max(0, -py)
+        x1, y1 = min(tile.size[0], self.img.size[0] - px), min(tile.size[1], self.img.size[1] - py)
+        if x1 > x0 and y1 > y0:
+            self.img.alpha_composite(tile, (px + x0, py + y0), (x0, y0, x1, y1))
 
     def slope(self, pts, lyr, label='', selected=False):
         """A slope arrow as printed on the plan: thin shaft, open head, bold label lying along it.
@@ -476,9 +480,33 @@ class Painter:
             self.stroke([(x - r, y + r * 0.8), (x + r, y + r * 0.8)], fill, wd)
             for dx, top in ((-0.55, -0.1), (-0.12, -1.0), (0.35, -0.55), (0.7, 0.0)):
                 self.stroke([(x, y + r * 0.8), (x + r * dx, y + r * top)], fill, wd * 0.8)
-        if label and kind not in LETTER_KINDS:
+        if label and (kind not in LETTER_KINDS or isinstance(label, OwnLabel)):
             size = self.px(5.5, 10)
             self.text(x + r + size * 0.35, y, label, size, black, halo=(255, 255, 255, 255), anchor='lm')
+
+    def caption(self, pts, label, area):
+        """A label on a line (lying along its middle) or in an area."""
+        size = self.px(7.9)
+        if not label or size < 4 * self.ss:
+            return
+        p = self.xy(pts)
+        if area:
+            x, y = inside_point(p)
+            angle = 0
+        else:
+            left = _length(p) / 2
+            for a, b in zip(p, p[1:]):
+                d = math.hypot(b[0] - a[0], b[1] - a[1])
+                if d and left <= d:
+                    break
+                left -= d
+            ux, uy = (b[0] - a[0]) / (d or 1), (b[1] - a[1]) / (d or 1)
+            angle = -math.degrees(math.atan2(uy, ux))
+            angle = angle - 180 if angle > 90 else angle + 180 if angle < -90 else angle
+            nx, ny = (-uy, ux) if ux < 0 or (ux == 0 and uy > 0) else (uy, -ux)
+            off = self.px(6.2)
+            x, y = a[0] + ux * left + nx * off, a[1] + uy * left + ny * off
+        self.rotated_text(x, y, label, size, angle, (0, 0, 0, 255), (255, 255, 255, 255))
 
     def feature(self, lyr, pts, label='', selected=False):
         geom = lyr['geometry']
@@ -489,10 +517,29 @@ class Painter:
                 self.slope(pts, lyr, label, selected)
             elif geom == 'line':
                 self.line(pts, lyr, selected)
+                self.caption(pts, label, False)
             else:
                 self.polygon(pts, lyr, selected)
+                self.caption(pts, label, True)
         except Exception:
             pass    # one odd feature must never blank the whole map
+
+
+def inside_point(p):
+    """A spot well inside an outline: its centre, or the widest gap on the middle line when that falls outside."""
+    area = cx = cy = 0.0
+    for (x0, y0), (x1, y1) in zip(p, p[1:] + p[:1]):
+        k = x0 * y1 - x1 * y0
+        area, cx, cy = area + k, cx + (x0 + x1) * k, cy + (y0 + y1) * k
+    if abs(area) < 1e-9:
+        return sum(q[0] for q in p) / len(p), sum(q[1] for q in p) / len(p)
+    cx, cy = cx / (3 * area), cy / (3 * area)
+    hits = sorted(x0 + (cy - y0) * (x1 - x0) / (y1 - y0) for (x0, y0), (x1, y1) in zip(p, p[1:] + p[:1]) if (y0 > cy) != (y1 > cy))
+    gaps = list(zip(hits[::2], hits[1::2]))
+    if not gaps or any(a <= cx <= b for a, b in gaps):
+        return cx, cy
+    a, b = max(gaps, key=lambda g: g[1] - g[0])
+    return (a + b) / 2, cy
 
 
 def swatch(lyr, w=30, h=20, bg=None):

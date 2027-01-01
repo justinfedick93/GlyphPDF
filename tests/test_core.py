@@ -5,12 +5,13 @@ import multiprocessing
 import os
 import shutil
 import sqlite3
+import struct
 import tempfile
 import unittest
 import zipfile
 
 import maps
-from PIL import Image, TiffImagePlugin
+from PIL import Image
 
 import checks
 import export
@@ -226,36 +227,81 @@ class Checks(unittest.TestCase):
             self.assertIn(part, text)
 
 
-def tilted(percent, downhill, lon, lat):
-    """A stand-in terrain service: one even slope, defined against UTM north."""
+def terrain(percent, downhill, lon, lat, hole=None):
+    """A stand-in for the published files: one even slope, defined against UTM north. `hole(c, r)` marks empty cells."""
     utm = geo.utm(11)
     e0, n0 = utm.fwd(lon, lat)
     t = math.radians(downhill)
+    col, row = (int((v + o) // lidar.SQUARE) + 1 for v, o in zip(lidar.CANADA.fwd(lon, lat), (2500000, 1000000)))
+    left, top = -2500000 + (col - 1) * lidar.SQUARE, -1000000 + row * lidar.SQUARE
+    wide = -(-lidar.SQUARE // 512)
+    tags = [(256, 4, 1, lidar.SQUARE), (257, 4, 1, lidar.SQUARE), (258, 3, 1, 32), (259, 3, 1, 5), (317, 3, 1, 1),
+            (322, 3, 1, 512), (323, 3, 1, 512), (324, 16, wide * wide, 10 ** 6), (325, 4, wide * wide, 10 ** 8),
+            (339, 3, 1, 3), (33550, 12, 3, 600), (33922, 12, 6, 700)]
+    head = bytearray(8192)
+    head[0:24] = b'II+\x00\x08\x00\x00\x00' + struct.pack('<QQ', 16, len(tags))
+    for i, tag in enumerate(tags):
+        head[24 + 20 * i:44 + 20 * i] = struct.pack('<HHQQ', *tag)
+    head[600:624] = struct.pack('<3d', 1, 1, 0)
+    head[700:748] = struct.pack('<6d', 0, 0, 0, left, top, 0)
+    blobs = {}
 
-    def get(url):
-        box = url.split('BOUNDINGBOX=')[1].split('&')[0].split(',')
-        x0, y0, x1, y1 = (int(v) for v in box[:4])
-        img = Image.new('F', (x1 - x0, y1 - y0))
-        for r in range(img.height):
-            for c in range(img.width):
-                e, n = utm.fwd(*lidar.CANADA.inv(x0 + c + 0.5, y1 - r - 0.5))
-                img.putpixel((c, r), 900 - percent / 100 * ((e - e0) * math.sin(t) + (n - n0) * math.cos(t)))
-        tags = TiffImagePlugin.ImageFileDirectory_v2()
-        tags[33550], tags[33922], tags[42113] = (1.0, 1.0, 0.0), (0.0, 0.0, 0.0, float(x0), float(y1), 0.0), '-32767'
-        out = io.BytesIO()
-        img.save(out, 'TIFF', tiffinfo=tags)
-        return b'--wcs\r\n\r\n' + out.getvalue() + b'\r\n--wcs--'
+    def blob(i):
+        if i not in blobs:
+            tc, tr = i % wide * 512, i // wide * 512
+            img = Image.new('F', (512, 512), -32767.0)
+            x, y = lidar.CANADA.fwd(lon, lat)
+            for c in range(max(0, int(x - left) - 20 - tc), min(512, int(x - left) + 20 - tc)):
+                for r in range(max(0, int(top - y) - 20 - tr), min(512, int(top - y) + 20 - tr)):
+                    e, n = utm.fwd(*lidar.CANADA.inv(left + tc + c + 0.5, top - tr - r - 0.5))
+                    if not hole or not hole(e - e0, n - n0):
+                        img.putpixel((c, r), 900 - percent / 100 * ((e - e0) * math.sin(t) + (n - n0) * math.cos(t)))
+            out = io.BytesIO()
+            img.save(out, 'TIFF', compression='tiff_lzw', tiffinfo={278: 512})
+            made = Image.open(io.BytesIO(out.getvalue()))
+            at, size = made.tag_v2[273][0], made.tag_v2[279][0]
+            blobs[i] = out.getvalue()[at:at + size]
+        return blobs[i]
+
+    def get(url, start, length):
+        if '-1m/' not in url:
+            return b''
+        if start >= 10 ** 9:
+            return blob((start - 10 ** 9) // 10 ** 7)[:length]
+        if start >= 10 ** 8:
+            return struct.pack('<I', len(blob((start - 10 ** 8) // 4)))
+        if start >= 10 ** 6:
+            return struct.pack('<Q', 10 ** 9 + (start - 10 ** 6) // 8 * 10 ** 7)
+        return bytes(head[start:start + length])
     return get
 
 
 class Lidar(unittest.TestCase):
+    HERE = (-118.385, 51.632)
+
+    def setUp(self):
+        lidar._cache.clear()
+        lidar._heads.clear()
+
     def test_slope_and_direction(self):
         for percent, down in ((64, 135), (30, 350), (12, 90)):
-            lidar._cache.clear()
-            got = lidar.slope_at(-118.385, 51.632, tilted(percent, down, -118.385, 51.632))
+            self.setUp()
+            got = lidar.slope_at(*self.HERE, terrain(percent, down, *self.HERE))
             self.assertAlmostEqual(got['percent'], percent, delta=0.1)
             self.assertLess(abs((got['downhill'] - down + 180) % 360 - 180), 0.2)
             self.assertAlmostEqual(lidar.slope_along(got, down), -percent, delta=0.1)
+
+    def test_never_guesses_where_there_is_no_data(self):
+        for hole in (lambda e, n: True, lambda e, n: e > -4):
+            self.setUp()
+            with self.assertRaises(lidar.NoLidar):
+                lidar.slope_at(*self.HERE, terrain(50, 90, *self.HERE, hole=hole))
+        self.setUp()
+        with self.assertRaises(lidar.NoLidar):                      # a gap filled in flat is not a 0% slope
+            lidar.slope_at(*self.HERE, terrain(0, 90, *self.HERE))
+        self.setUp()
+        with self.assertRaises(lidar.NoLidar):
+            lidar.slope_at(*self.HERE, lambda url, start, length: b'')
 
 
 if __name__ == '__main__':

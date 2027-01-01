@@ -21,7 +21,7 @@ if errorlevel 1 goto :fail
 if errorlevel 1 goto :fail
 "%VENV%" make_version.py
 if errorlevel 1 goto :fail
-"%VENV%" -m PyInstaller --noconfirm --clean --onefile --windowed --name GlyphPDF --icon "glyph.ico" --version-file "version_info.txt" --add-data "glyph.ico;." --add-data "glyph.png;." --add-data "config.json;." app.py
+"%VENV%" -m PyInstaller --noconfirm --clean --onefile --windowed --name GlyphPDF --icon "glyph.ico" --version-file "version_info.txt" --add-data "glyph.ico;." --add-data "glyph.png;." --add-data "config.json;." --add-data "THIRD_PARTY.txt;." app.py
 if errorlevel 1 goto :fail
 echo.
 echo SUCCESS: %CD%\dist\GlyphPDF.exe

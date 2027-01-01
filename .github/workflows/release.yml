@@ -8,9 +8,9 @@ name: Build and release
 on:
   push:
     branches: [main]
-    paths: ['app.py', '*.py', 'requirements.txt', 'installer.iss', '.github/workflows/release.yml']
+    paths: ['app.py', '*.py', 'tests/**', 'requirements.txt', 'installer.iss', '.github/workflows/release.yml']
   pull_request:
-    paths: ['app.py', '*.py', 'requirements.txt', 'installer.iss', '.github/workflows/release.yml']
+    paths: ['app.py', '*.py', 'tests/**', 'requirements.txt', 'installer.iss', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
@@ -43,6 +43,21 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Test the program
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { throw "The tests failed." }
+
+      - name: Try the lidar service
+        if: steps.version.outputs.exists == 'false'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python tests/live_lidar.py
+
       - name: Build GlyphPDF.exe
         if: steps.version.outputs.exists == 'false'
         shell: bash
@@ -50,7 +65,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python make_version.py
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name GlyphPDF --icon glyph.ico --version-file version_info.txt --add-data "glyph.ico;." --add-data "glyph.png;." --add-data "config.json;." app.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name GlyphPDF --icon glyph.ico --version-file version_info.txt --add-data "glyph.ico;." --add-data "glyph.png;." --add-data "config.json;." --add-data "THIRD_PARTY.txt;." app.py
 
       - name: Build the installer (GlyphPDF_Setup.exe)
         if: steps.version.outputs.exists == 'false'
@@ -110,7 +125,7 @@ jobs:
           Write-Host "Glyph 1.8.8 updated into GlyphPDF and restarted."
 
           # 2. right-click a PDF > Open with GlyphPDF
-          python -c "import pymupdf; d=pymupdf.open(); d.new_page(); d.save('right click test.pdf')"
+          python -c "import pypdf; w=pypdf.PdfWriter(); w.add_blank_page(612, 792); w.write('right click test.pdf')"
           $pdf = (Resolve-Path 'right click test.pdf').Path
           if (Test-Path 'Registry::HKEY_CLASSES_ROOT\SystemFileAssociations\.pdf\shell\Glyph') { throw "The old menu entry is left." }
           Start-Process $pdf -Verb GlyphPDF

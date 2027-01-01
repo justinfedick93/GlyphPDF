@@ -147,6 +147,19 @@ export. Anyone with the PDF can read that data; office database mappings are lef
 out. Map > This Map Only hides markups that came from other maps, here and in the
 saved copy.
 
+CHECKING MARKUPS
+Share Export and Save PDF first list what looks unfinished: slope arrows with no or
+an unlikely percent, missing block names, missing or repeated corner and landing
+numbers, outlines that cross themselves and markups drawn twice. Show on map jumps to
+one. You can always send anyway. Share > Check Markups runs it at any time.
+
+SLOPE FROM LIDAR
+Select a slope arrow and choose Suggest from lidar. GlyphPDF fetches the bare-earth
+terrain around it (Natural Resources Canada, 1 m, needs internet), fits the ground
+over about 25 m, and offers the steepest percent and its direction. Nothing is filled
+in until you choose it. Not every area has lidar. Preferences can look it up for every
+arrow; the arrow's position is then sent to that federal service each time.
+
 IMPORTING
 Shapefile (needs its .prj; NAD83/WGS84 UTM, BC Albers or lon/lat), KML, KMZ.
 Shapes are matched to feature types: a shapefile named after a feature class
@@ -206,7 +219,9 @@ icons.py        toolbar icons           glyph.ico / glyph.png  application icon
 updater.py      update check + install  make_release.py writes latest.json
 installer.iss   Inno Setup script for GlyphPDF_Setup.exe
 default_list.py  built-in feature list  listbuild.py  lists from a database or CSV
-pdfsave.py      PDF copies with markups
+pdfdoc.py       opens, draws and reads PDFs     pdfsave.py   PDF copies with markups
+lidar.py        slope from terrain data         checks.py    look-over before sending
+tour.py         first-run walkthrough           THIRD_PARTY.txt  licences
 sourcedb.py     geodatabase / GeoPackage structure reader (read only)
 
 TESTED

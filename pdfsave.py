@@ -8,24 +8,43 @@
   the map frame entries are never touched. A page placed with control points has its
   georeferencing written into the copy.
 """
+import io
 import json
 import math
 import os
-import shutil
 
-try:
-    import pymupdf as fitz
-except ImportError:
-    import fitz
+import pypdf
+from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject,
+                           NumberObject, TextStringObject)
 
 import geo
+import pdfdoc
 import symbols
 
 ATTACHMENT = 'GlyphPDF markups.json'
 FORMAT = 'glyphpdf-markups'
-MARK = b'%GlyphPDF markups'
+MARK = pdfdoc.MARK + b' markups'
 LAYER = 'GlyphPDF - '
 K = 0.5522847498        # circle as four curves
+# advance widths of Helvetica Bold, characters 32-255, per 1000 units of text size
+WIDTHS = (
+          278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556,
+          556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778,
+          722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333,
+          278, 333, 584, 556, 333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+          611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 278, 278, 278, 278, 278,
+          278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278,
+          278, 278, 278, 278, 278, 278, 278, 278, 278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556,
+          584, 333, 737, 333, 400, 584, 333, 333, 333, 611, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+          722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778,
+          778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 556,
+          556, 556, 556, 556, 278, 278, 278, 278, 611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611,
+          611, 556, 611, 556,
+)
+
+
+def text_width(text, size):
+    return sum(WIDTHS[c - 32] if c >= 32 else 0 for c in text.encode('cp1252', 'replace')) * size / 1000
 
 
 def _n(v):
@@ -106,7 +125,7 @@ class PdfPainter(symbols.Painter):
 
     def write(self, cx, cy, s, size, angle, fill, halo, halo_width, centred=True):
         """Bold text, vertically centred on (cx, cy); `angle` is counter-clockwise on the page."""
-        width = fitz.get_text_length(s, 'hebo', size)
+        width = text_width(s, size)
         a = math.radians(angle)
         c, n = math.cos(a), math.sin(a)
         dx, dy = (-width / 2 if centred else 0), 0.36 * size        # start of the baseline, before turning
@@ -167,93 +186,115 @@ class PdfPainter(symbols.Painter):
 def embedded(doc):
     """What an earlier save put in this PDF: {'fp', 'name', 'record', 'library'}, or None."""
     try:
-        if ATTACHMENT not in doc.embfile_names():
-            return None
-        data = json.loads(doc.embfile_get(ATTACHMENT).decode('utf-8'))
-    except Exception:
+        data = json.loads((doc.attachment(ATTACHMENT) or b'').decode('utf-8'))
+    except ValueError:
         return None
     if isinstance(data, dict) and data.get('format') == FORMAT and isinstance(data.get('library'), str) and data.get('fp'):
         return data
     return None
 
 
-def remove_drawn(doc):
-    """Take the drawn markups off the pages (they stay as data). Returns how many pages had some."""
-    n = 0
-    for page in doc:
-        keep, drop = [], 0
-        for xref in page.get_contents():
-            if doc.xref_stream(xref).lstrip().startswith(MARK):
-                drop += 1
-            else:
-                keep.append(xref)
-        if drop:
-            doc.xref_set_key(page.xref, 'Contents', '[%s]' % ' '.join('%d 0 R' % x for x in keep))
-            n += 1
-    return n
-
-
 # --------------------------------------------------------------------------
 # Saving
 # --------------------------------------------------------------------------
-def _resource(doc, page, kind, name, xref):
-    """Add one entry to the page's resources, wherever this PDF keeps them."""
-    holder, path = page.xref, 'Resources'
-    what, value = doc.xref_get_key(holder, path)
-    if what == 'null':                          # inherited from the page tree: give the page its own copy
-        up = page.xref
-        for _ in range(50):
-            t, v = doc.xref_get_key(up, 'Parent')
-            if t != 'xref':
-                break
-            up = int(v.split()[0])
-            what, value = doc.xref_get_key(up, 'Resources')
-            if what != 'null':
-                break
-        value = value if what in ('xref', 'dict') else '<<>>'
-        doc.xref_set_key(page.xref, 'Resources', value)
-        what = what if what in ('xref', 'dict') else 'dict'
-    if what == 'xref':
-        holder, path = int(value.split()[0]), ''
-    path = (path + '/' if path else '') + kind
-    what, value = doc.xref_get_key(holder, path)
-    if what == 'xref':
-        holder, path = int(value.split()[0]), ''
-    elif what == 'null':
-        doc.xref_set_key(holder, path, '<<>>')
-    doc.xref_set_key(holder, (path + '/' if path else '') + name, '%d 0 R' % xref)
+def _name(text):
+    return NameObject('/' + text)
 
 
-def _stream(doc, obj, data):
-    xref = doc.get_new_xref()
-    doc.update_object(xref, obj)
-    doc.update_stream(xref, data)
-    return xref
+def _numbers(values):
+    return ArrayObject(FloatObject('%.6f' % v) for v in values)
 
 
-def _pdf_text(text):
-    return '<FEFF%s>' % text.encode('utf-16-be').hex().upper()
+def _dict(**items):
+    return DictionaryObject({_name(k): v for k, v in items.items()})
 
 
-def _write_georeference(doc, page, ref, zone):
+def _stream(writer, data, **items):
+    out = DecodedStreamObject()
+    out.set_data(data)
+    for k, v in items.items():
+        out[_name(k)] = v
+    return writer._add_object(out.flate_encode() if len(data) > 200 else out)
+
+
+def _own_dict(holder, key):
+    """holder[key] as a dictionary that can be added to, created when it is missing."""
+    if _name(key) not in holder:
+        holder[_name(key)] = DictionaryObject()
+    return holder[_name(key)]
+
+
+def _resources(page):
+    if '/Resources' not in page:            # inherited from the page tree: give the page its own copy
+        found = pdfdoc.inherited(page, '/Resources')
+        page[_name('Resources')] = DictionaryObject(dict.items(found)) if found is not None else DictionaryObject()
+    return page['/Resources']
+
+
+def _layers(writer):
+    """{name: reference} of the PDF layers already in the file."""
+    props = writer._root_object.get('/OCProperties')
+    if props is None:
+        return {}
+    groups = props.get_object().get('/OCGs') or ArrayObject()
+    out = {}
+    for i in range(len(groups)):
+        ref = list.__getitem__(groups, i)
+        out.setdefault(str(ref.get_object().get('/Name', '')), ref)
+    return out
+
+
+def _add_layer(writer, name):
+    props = _own_dict(writer._root_object, 'OCProperties')
+    ref = writer._add_object(_dict(Type=_name('OCG'), Name=TextStringObject(name)))
+    default = _own_dict(props, 'D')
+    for holder, key in ((props, 'OCGs'), (default, 'Order'), (default, 'ON')):
+        if _name(key) not in holder:
+            holder[_name(key)] = ArrayObject()
+        holder[_name(key)].append(ref)
+    return ref
+
+
+def _drop_attachment(writer):
+    """Remove the data of an earlier save from the list of attached files."""
+    def clean(node, depth=0):
+        node = node.get_object()
+        names = node.get('/Names')
+        if isinstance(names, ArrayObject):
+            keep = ArrayObject()
+            for i in range(0, len(names) - 1, 2):
+                spec = names[i + 1]
+                title = str(spec.get('/UF') or spec.get('/F') or '') if isinstance(spec, DictionaryObject) else ''
+                if ATTACHMENT not in (str(names[i]), title):
+                    keep += [list.__getitem__(names, i), list.__getitem__(names, i + 1)]
+            if len(keep) != len(names):
+                node[_name('Names')] = keep
+        for kid in (node.get('/Kids') or []) if depth < 20 else []:
+            clean(kid, depth + 1)
+    try:
+        clean(writer._root_object['/Names']['/EmbeddedFiles'])
+    except KeyError:
+        pass
+
+
+def _georeference(page, ref, zone):
     """Give a page that was placed with control points a real GeoPDF map frame."""
-    r = page.rect
-    inv = ~page.transformation_matrix
-    box = fitz.Rect(page.cropbox)
-    corners = []
-    user = [fitz.Point(p) * inv for p in (r.bl, r.tl, r.tr, r.br)]
-    x0, x1 = min(p.x for p in user), max(p.x for p in user)
-    y0, y1 = min(p.y for p in user), max(p.y for p in user)
-    frame = ((0, 0), (0, 1), (1, 1), (1, 0))
-    for u, v in frame:
-        p = fitz.Point(x0 + u * (x1 - x0), y0 + v * (y1 - y0)) * page.transformation_matrix
-        lon, lat = ref.to_lonlat(p.x, p.y)
-        corners += ['%.10f' % lat, '%.10f' % lon]
-    wkt = geo.utm_prj_wkt(zone).replace('(', '\\(').replace(')', '\\)')
-    doc.xref_set_key(page.xref, 'VP', (
-        '[<</Type/Viewport/Name(GlyphPDF)/BBox[%s %s %s %s]/Measure<</Type/Measure/Subtype/GEO'
-        '/Bounds[0 0 0 1 1 1 1 0]/LPTS[0 0 0 1 1 1 1 0]/GPTS[%s]/GCS<</Type/PROJCS/EPSG %d/WKT(%s)>>>>>>]') % (
-            _n(x0), _n(y0), _n(x1), _n(y1), ' '.join(corners), geo.utm_epsg(zone), wkt))
+    m, w, h = pdfdoc.page_matrix(page)
+    back = pdfdoc.invert(m)
+    user = [pdfdoc.apply(back, x, y) for x, y in ((0, 0), (w, 0), (w, h), (0, h))]
+    x0, x1 = min(p[0] for p in user), max(p[0] for p in user)
+    y0, y1 = min(p[1] for p in user), max(p[1] for p in user)
+    ground = ArrayObject()
+    for u, v in ((0, 0), (0, 1), (1, 1), (1, 0)):
+        lon, lat = ref.to_lonlat(*pdfdoc.apply(m, x0 + u * (x1 - x0), y0 + v * (y1 - y0)))
+        ground += [FloatObject('%.10f' % lat), FloatObject('%.10f' % lon)]
+    unit = [0, 0, 0, 1, 1, 1, 1, 0]
+    page[_name('VP')] = ArrayObject([_dict(
+        Type=_name('Viewport'), Name=TextStringObject('GlyphPDF'), BBox=_numbers((x0, y0, x1, y1)),
+        Measure=_dict(Type=_name('Measure'), Subtype=_name('GEO'), Bounds=ArrayObject(NumberObject(n) for n in unit),
+                      LPTS=ArrayObject(NumberObject(n) for n in unit), GPTS=ground,
+                      GCS=_dict(Type=_name('PROJCS'), EPSG=NumberObject(geo.utm_epsg(zone)),
+                                WKT=TextStringObject(geo.utm_prj_wkt(zone)))))])
 
 
 def save_copy(source, target, pages, package, placed=None):
@@ -264,81 +305,71 @@ def save_copy(source, target, pages, package, placed=None):
     placed   {page index: (Georef, UTM zone)} for pages placed with control points
     Returns {'drawn': markups drawn, 'failed': markups that could not be drawn}.
     """
-    if os.path.exists(target) and os.path.samefile(source, target):
-        raise ValueError('Save to a new file. The original PDF is left as it is.')
-    tmp = target + '.saving'
+    with open(source, 'rb') as handle:
+        original = handle.read()
+    if pypdf.PdfReader(io.BytesIO(original), strict=False).is_encrypted:
+        raise ValueError('This PDF is protected by its author, so nothing can be added to it.')
+    writer = pypdf.PdfWriter(io.BytesIO(original), incremental=True)
     drawn = failed = 0
-    try:
-        shutil.copyfile(source, tmp)
-        doc = fitz.open(tmp)
-        try:
-            incremental = doc.can_save_incrementally()
-            remove_drawn(doc)
-            groups = {v['name']: k for k, v in (doc.get_ocgs() or {}).items()}
-            for index, items in sorted(pages.items()):
-                page = doc[index]
-                by_group = {}
-                order = {'polygon': 0, 'line': 1, 'slope': 2, 'point': 3}
-                for lyr, pts, label in sorted(items, key=lambda i: order[i[0]['geometry']]):
-                    group = lyr.get('group') or 'Other'
-                    painter = by_group.setdefault(group, PdfPainter())
-                    before = len(painter.d.out)
-                    painter.d.op('q 1 j 1 J')
-                    painter.feature(lyr, [tuple(p) for p in pts], label)
-                    painter.d.op('Q')
-                    if len(painter.d.out) > before + 2:
-                        drawn += 1
-                    else:
-                        failed += 1
-                if not by_group:
-                    continue
-                # user space comes from the rotated, y-down page coordinates used on screen
-                m = page.derotation_matrix * ~page.transformation_matrix if page.rotation else ~page.transformation_matrix
-                box = page.rect
-                font = doc.get_new_xref()
-                doc.update_object(font, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>')
-                see_through = '<</Type/ExtGState/ca %s>>' % _n(symbols.FILL_ALPHA / 255)
-                page.wrap_contents()
-                calls = []
-                for k, (group, painter) in enumerate(by_group.items()):
-                    name = LAYER + group
-                    if name not in groups:
-                        groups[name] = doc.add_ocg(name, on=True)
-                    pad = 40
-                    form = _stream(doc, (
-                        '<</Type/XObject/Subtype/Form/FormType 1/BBox[%s %s %s %s]/Matrix[%s]/OC %d 0 R'
-                        '/Resources<</Font<</GlyB %d 0 R>>/ExtGState<</GlyA %s>>>>>>') % (
-                            _n(box.x0 - pad), _n(box.y0 - pad), _n(box.x1 + pad), _n(box.y1 + pad),
-                            ' '.join('%.6f' % v for v in m), groups[name], font, see_through), b'\n'.join(painter.d.out))
-                    ref = 'GlyphPDF%d' % form
-                    _resource(doc, page, 'XObject', ref, form)
-                    calls.append('q /%s Do Q' % ref)
-                content = _stream(doc, '<<>>', MARK + b'\n' + '\n'.join(calls).encode() + b'\n')
-                doc.xref_set_key(page.xref, 'Contents', '[%s]' % ' '.join(
-                    '%d 0 R' % x for x in list(page.get_contents()) + [content]))
-            for index, (ref, zone) in (placed or {}).items():
-                _write_georeference(doc, doc[index], ref, zone)
-            if ATTACHMENT in doc.embfile_names():
-                doc.embfile_del(ATTACHMENT)
-            doc.embfile_add(ATTACHMENT, json.dumps(package, ensure_ascii=False).encode('utf-8'), filename=ATTACHMENT,
-                            desc='Markups with their attributes, for GlyphPDF')
-            if incremental:
-                doc.saveIncr()
-                ready = tmp
+    pdfdoc.remove_ours(writer)
+    layers, font = _layers(writer), None
+    for index, items in sorted(pages.items()):
+        page = writer.pages[index]
+        by_group = {}
+        order = {'polygon': 0, 'line': 1, 'slope': 2, 'point': 3}
+        for lyr, pts, label in sorted(items, key=lambda i: order[i[0]['geometry']]):
+            painter = by_group.setdefault(lyr.get('group') or 'Other', PdfPainter())
+            before = len(painter.d.out)
+            painter.d.op('q 1 j 1 J')
+            painter.feature(lyr, [tuple(p) for p in pts], label)
+            painter.d.op('Q')
+            if len(painter.d.out) > before + 2:
+                drawn += 1
             else:
-                ready = tmp + '2'
-                doc.save(ready, garbage=1, deflate=True)
-        finally:
-            doc.close()
-        check = fitz.open(ready)                # prove the copy opens and carries the data before keeping it
+                failed += 1
+        if not by_group:
+            continue
+        if font is None:
+            font = writer._add_object(_dict(Type=_name('Font'), Subtype=_name('Type1'), BaseFont=_name('Helvetica-Bold'),
+                                            Encoding=_name('WinAnsiEncoding')))
+        m, w, h = pdfdoc.page_matrix(page)
+        to_user = pdfdoc.invert(m)
+        forms = _own_dict(_resources(page), 'XObject')
+        calls = []
+        for group, painter in by_group.items():
+            name = LAYER + group
+            if name not in layers:
+                layers[name] = _add_layer(writer, name)
+            form = _stream(
+                writer, b'\n'.join(painter.d.out), Type=_name('XObject'), Subtype=_name('Form'), FormType=NumberObject(1),
+                BBox=_numbers((-40, -40, w + 40, h + 40)), Matrix=_numbers(to_user), OC=layers[name],
+                Resources=_dict(Font=_dict(GlyB=font), ExtGState=_dict(GlyA=_dict(
+                    Type=_name('ExtGState'), ca=FloatObject('%.4f' % (symbols.FILL_ALPHA / 255))))))
+            forms[_name('GlyphPDF%d' % form.idnum)] = form
+            calls.append('q /GlyphPDF%d Do Q' % form.idnum)
+        # the page's own drawing is fenced off, so nothing it leaves behind can shift the markups
+        page[_name('Contents')] = ArrayObject(
+            [_stream(writer, MARK + b' start\nq\n')] + pdfdoc.content_streams(page)
+            + [_stream(writer, MARK + b'\nQ\n' + '\n'.join(calls).encode() + b'\n')])
+    for index, (ref, zone) in (placed or {}).items():
+        _georeference(writer.pages[index], ref, zone)
+    _drop_attachment(writer)
+    writer.add_attachment(ATTACHMENT, json.dumps(package, ensure_ascii=False).encode('utf-8'))
+    tmp = target + '.saving'
+    try:
+        with open(tmp, 'wb') as handle:
+            writer.write(handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        check = pdfdoc.Doc(tmp)             # prove the copy opens and carries the data before keeping it
         try:
-            if embedded(check) is None or check.page_count == 0:
+            if embedded(check) != json.loads(json.dumps(package)) or not check.data.startswith(original):
                 raise ValueError('the copy could not be verified')
+            check.render(min(pages or [0]), 0.2, check.rect(min(pages or [0])))
         finally:
             check.close()
-        os.replace(ready, target)
+        os.replace(tmp, target)
     finally:
-        for leftover in (tmp, tmp + '2'):
-            if os.path.exists(leftover):
-                os.remove(leftover)
+        if os.path.exists(tmp):
+            os.remove(tmp)
     return {'drawn': drawn, 'failed': failed}

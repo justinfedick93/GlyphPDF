@@ -374,7 +374,93 @@ def _pages(p, how):
             p.line([(62, 50), (94, 50)], BLUE, 9)
 
 
+def _paper(p):
+    p.rect(18, 10, 82, 90, fill=(255, 255, 255, 255), outline=(138, 146, 155, 255), w=5)
+
+
+def _editpage(p):
+    _paper(p)
+    for y in (28, 42):
+        p.line([(30, y), (70, y)], (138, 146, 155, 255), 6)
+    p.line([(40, 82), (88, 34)], BLUE, 13)
+    p.line([(32, 90), (40, 82)], BLUE, 7)
+
+
+def _field(p, what):
+    """Form fields: a box with something in it."""
+    if what in ('check', 'radio'):
+        p.d.ellipse([v * SS for v in (18, 18, 82, 82)], outline=BLUE, width=7 * SS)
+        p.d.ellipse([v * SS for v in (36, 36, 64, 64)], fill=BLUE)
+        return
+    p.rect(8, 30, 92, 70, fill=(255, 255, 255, 255), outline=BLUE, w=6)
+    if what == 'text':
+        p.line([(22, 40), (22, 60)], (70, 78, 86, 255), 6)
+    elif what == 'choice':
+        p.line([(62, 45), (72, 56), (82, 45)], BLUE, 7)
+        p.line([(20, 50), (48, 50)], (138, 146, 155, 255), 6)
+    elif what == 'find':
+        p.line([(20, 58), (54, 58)], (138, 146, 155, 255), 5)
+        p.d.ellipse([v * SS for v in (48, 34, 80, 66)], outline=(224, 122, 0, 255), width=7 * SS)
+        p.line([(76, 62), (94, 82)], (224, 122, 0, 255), 9)
+    elif what == 'next':
+        p.arrow((20, 50), (80, 50), BLUE, 7, 20)
+
+
+def _date(p):
+    p.rect(14, 20, 86, 86, fill=(255, 255, 255, 255), outline=BLUE, w=6)
+    p.line([(14, 38), (86, 38)], BLUE, 9)
+    for x in (32, 68):
+        p.line([(x, 10), (x, 26)], BLUE, 7)
+    for y in (54, 70):
+        for x in (32, 50, 68):
+            p.line([(x - 2, y), (x + 2, y)], (70, 78, 86, 255), 7)
+
+
+def _band(p, what):
+    _paper(p)
+    if what == 'header':
+        for y in (22, 79):
+            p.line([(30, y), (70, y)], BLUE, 8)
+    elif what == 'watermark':
+        p.line([(30, 76), (70, 24)], (28, 111, 190, 110), 16)
+    else:                                       # flat: a page that is finished
+        p.line([(32, 52), (46, 66), (70, 36)], BLUE, 9)
+
+
+def _grow(p, more):
+    p.line([(14, 84), (40, 16), (66, 84)], (70, 78, 86, 255), 8)
+    p.line([(24, 60), (56, 60)], (70, 78, 86, 255), 7)
+    p.line([(72, 30), (96, 30)], BLUE, 8)
+    if more:
+        p.line([(84, 18), (84, 42)], BLUE, 8)
+
+
+def _color(p):
+    p.line([(28, 62), (50, 10), (72, 62)], (70, 78, 86, 255), 8)
+    p.line([(36, 44), (64, 44)], (70, 78, 86, 255), 7)
+    p.rect(16, 76, 84, 92, fill=(224, 49, 49, 255), outline=(224, 49, 49, 255), w=1)
+
+
+def _swap(p):
+    p.arrow((12, 34), (86, 34), BLUE, 8, 22)
+    p.arrow((88, 66), (14, 66), BLUE, 8, 22)
+
+
+def _copy(p):
+    p.rect(12, 10, 62, 70, fill=(255, 255, 255, 255), outline=(138, 146, 155, 255), w=6)
+    p.rect(36, 30, 88, 90, fill=(255, 255, 255, 255), outline=BLUE, w=6)
+
+
+def _eye(p):
+    p.d.ellipse([v * SS for v in (6, 26, 94, 74)], outline=BLUE, width=7 * SS)
+    p.d.ellipse([v * SS for v in (36, 36, 64, 64)], fill=BLUE)
+
+
 DRAW = {
+    'editpage': _editpage, 'field': lambda p: _field(p, 'text'), 'choice': lambda p: _field(p, 'choice'), 'radio': lambda p: _field(p, 'radio'),
+    'findfields': lambda p: _field(p, 'find'), 'next': lambda p: _field(p, 'next'), 'date': _date, 'header': lambda p: _band(p, 'header'),
+    'watermark': lambda p: _band(p, 'watermark'), 'flat': lambda p: _band(p, 'flat'), 'bigger': lambda p: _grow(p, True), 'smaller': lambda p: _grow(p, False),
+    'color': _color, 'swap': _swap, 'copy': _copy, 'eye': _eye, 'settings': _gear,
     'save': _save, 'saveas': lambda p: _save(p, True), 'print': _print, 'find': _find, 'actual': _actual,
     'highlight': lambda p: _letters(p, 'highlight'), 'underline': lambda p: _letters(p, 'underline'), 'strike': lambda p: _letters(p, 'strike'),
     'note': _note, 'textbox': _textbox, 'line': lambda p: p.line([(16, 84), (84, 16)], BLUE, 8),

@@ -8,12 +8,10 @@
   the map frame entries are never touched. A page placed with control points has its
   georeferencing written into the copy.
 """
-import io
 import json
 import math
 import os
 
-import pypdf
 from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject,
                            NumberObject, TextStringObject)
 
@@ -307,9 +305,9 @@ def save_copy(source, target, pages, package, placed=None):
     """
     with open(source, 'rb') as handle:
         original = handle.read()
-    if pypdf.PdfReader(io.BytesIO(original), strict=False).is_encrypted:
+    if pdfdoc.reader_for(original).is_encrypted:
         raise ValueError('This PDF is protected by its author, so nothing can be added to it.')
-    writer = pypdf.PdfWriter(io.BytesIO(original), incremental=True)
+    writer = pdfdoc.adding_writer(original)
     drawn = failed = 0
     pdfdoc.remove_ours(writer)
     layers, font = _layers(writer), None

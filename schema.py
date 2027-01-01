@@ -380,6 +380,14 @@ def subset(schema, wanted, name=None):
     return out
 
 
+def subset_used(schema, layer_ids):
+    """Only the given feature types, without any office database mapping: for files that leave the office."""
+    out = copy.deepcopy(schema)
+    out['layers'] = [dict(l, targets={}) for l in out['layers'] if l['id'] in layer_ids]
+    out['databases'] = []
+    return out
+
+
 def add_missing(current, extra):
     """Add the feature types of `extra` that `current` does not already have (matched by name)."""
     out = copy.deepcopy(current)

@@ -26,13 +26,14 @@ import icons
 import interchange
 import library
 import listbuild
+import pdfsave
 import schema as sch
 import sourcedb
 import symbols
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.9.0'
+VERSION = '1.9.1'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -1600,6 +1601,7 @@ class Glyph:
         exp = tk.Menu(m, tearoff=0)
         exp.add_command(label='Share export (ZIP)…', accelerator='Ctrl+E', command=self.share_zip)
         exp.add_command(label='KMZ only…', command=self.export_kmz)
+        exp.add_command(label='PDF with the markups in it…', command=self.save_pdf)
         m.add_cascade(label='Export', menu=exp)
         m.add_separator()
         libm = tk.Menu(m, tearoff=0)
@@ -1720,6 +1722,8 @@ class Glyph:
                 self.page_label = tk.Label(self.page_frame, text='', bg=PANEL, fg=TEXT, font=(FONT, 9), width=7)
                 self.page_label.pack(side='left')
             b.pack(side='left')
+        g = group(t, 'Show')
+        self.this_map_btn = rbtn(g, 'thismap', 'This Map Only', self.toggle_this_map)
         g = group(t, 'Inquiry')
         self.text_btn = rbtn(g, 'text', 'Copy Text', lambda: self.set_mode('text'))
         g = group(t, 'Map')
@@ -1744,6 +1748,7 @@ class Glyph:
         t = add_tab('Share')
         g = group(t, 'Export')
         rbtn(g, 'share', 'Share Export', self.share_zip, True)
+        rbtn(g, 'pdf', 'Save PDF', self.save_pdf)
         rbtn(g, 'globe', 'KMZ', self.export_kmz)
         g = group(t, 'Library')
         rbtn(g, 'list', 'Inventory', self.show_inventory)
@@ -2591,7 +2596,23 @@ class Glyph:
             self.lib.dirty = True
             self.load_view()
             self.redraw()
+        self.show_filter_state()
         self.canvas.focus_set()
+
+    def toggle_this_map(self):
+        """One click: only the markups drawn on this map, and back to everything."""
+        if not self.doc:
+            self.set_status('Open a PDF first.')
+            return
+        self.filter_var.set(FILTERS['all' if self.view_filter == 'map' else 'map'])
+        self.set_filter()
+        self.set_status('Showing only the markups drawn on this map.' if self.view_filter == 'map' else
+                        'Showing every markup that falls on this map.')
+        self.root.after(4000, self.set_status)
+
+    def show_filter_state(self):
+        on = self.view_filter == 'map'
+        self.this_map_btn.config(bg=BTN_ON if on else PANEL, highlightbackground=PANEL)
 
     def toggle_map_only(self):
         f = self.selected_feature()
@@ -2633,9 +2654,16 @@ class Glyph:
 
     def attach_doc(self):
         """Recall what the library knows about this PDF: block and job values, control points, zone."""
-        self.fp = library.fingerprint(self.pdf_path)
+        carried = self.carried = pdfsave.embedded(self.doc)
+        if carried:         # a copy saved with its markups is still the same map: same block, same control points
+            self.fp = str(carried['fp'])
+            if self.fp not in self.lib.data['docs'] and isinstance(carried.get('record'), dict):
+                self.lib.data['docs'][self.fp] = dict({'values': {}, 'gcps': {}, 'zone': None}, **carried['record'])
+                self.lib.dirty = True
+        else:
+            self.fp = library.fingerprint(self.pdf_path)
         known = self.fp in self.lib.data['docs']
-        d = self.lib.doc(self.fp, os.path.basename(self.pdf_path))
+        d = self.lib.doc(self.fp, None if carried and known else os.path.basename(self.pdf_path))
         if known:
             self.pvals = {str(k): str(v) for k, v in (d.get('values') or {}).items() if str(v).strip()}
         else:       # a new map: carry the job over, but not the block
@@ -2650,6 +2678,7 @@ class Glyph:
                 pass
         self.view_filter = d.get('filter') if d.get('filter') in FILTERS else 'all'
         self.filter_var.set(FILTERS[self.view_filter])
+        self.show_filter_state()
 
     def open_pdf(self, path):
         self.finish_draft()
@@ -2665,8 +2694,34 @@ class Glyph:
             messagebox.showerror(APP + ' — Open failed', str(exc), parent=self.root)
             return
         self.features, self.view_sig, self.view_pts = [], {}, {}
+        self.take_carried()
         self.after_open()
         self.root.after(50, self.ask_block)
+
+    def take_carried(self):
+        """A PDF saved with markups: offer the ones this library lacks, then show them live instead of as artwork."""
+        if not self.carried:
+            return
+        try:
+            other = library.Library(self.lib.path)
+            other._adopt(library.parse(self.carried['library']))
+        except (ValueError, KeyError, TypeError):
+            return
+        mine = self.lib.data['features']
+        fresh = [i for i, r in other.data['features'].items() if not r.get('deleted') and (
+            i not in mine or (not mine[i].get('deleted') and str(r.get('modified', '')) > str(mine[i].get('modified', ''))))]
+        if fresh:
+            if not messagebox.askyesno(
+                    APP, 'This PDF carries %d markup%s that %s not in your library.\n\nAdd %s, so you can edit and export '
+                    '%s?\n\nIf not, the PDF is shown as it was saved.' % (
+                        len(fresh), *(('', 'is', 'it', 'it') if len(fresh) == 1 else ('s', 'are', 'them', 'them'))),
+                    parent=self.root):
+                return
+            self.lib.merge(other)
+            self.save()
+            self.swatches = {}
+        pdfsave.remove_drawn(self.doc)      # only in memory: the live markups take their place
+        self.dlist = self.base_cache = None
 
     def ask_block(self):
         if self.doc and not self.block and self.page_georefs():
@@ -3033,6 +3088,81 @@ class Glyph:
             return
         if messagebox.askyesno(APP, '%d markup%s written to\n\n%s\n\nShow the file in its folder?' % (
                 n, '' if n == 1 else 's', path), parent=self.root):
+            self.reveal(path)
+
+    def save_pdf(self):
+        """A copy of this PDF with the markups drawn in and carried as data. Georeferencing stays."""
+        self.finish_draft()
+        if not self.doc:
+            messagebox.showinfo(APP, 'Open a PDF first.', parent=self.root)
+            return
+        self.apply_attr_pane()
+        self.flush_view()
+        self.save()
+        layers = {l['id']: l for l in self.schema['layers']}
+        pages, ids, placed = {}, set(), {}
+        keep = {k: getattr(self, k) for k in ('page_index', 'features', 'view_sig', 'view_pts', 'undo_stack',
+                                              'redo_stack', 'selected', 'draft')}
+        try:
+            for index in range(self.doc.page_count):
+                self.page_index = index
+                self.load_view()
+                items = []
+                for f in self.features:
+                    if f['layer'] in layers and self.shown(f):
+                        lyr = layers[f['layer']]
+                        items.append((lyr, [list(p) for p in f['pts']], self.label_for(f, lyr)))
+                        ids.add(f['id'])
+                pages[index] = items
+                if len(self.gcps.get(index, [])) >= 2 and self.page_georefs(index):
+                    placed[index] = (self.page_georefs(index)[0], self.effective_zone() or 11)
+        finally:
+            for k, v in keep.items():
+                setattr(self, k, v)
+        if not ids:
+            messagebox.showinfo(APP, 'There are no visible markups on this PDF to save.', parent=self.root)
+            return
+        stem = os.path.splitext(os.path.basename(self.pdf_path))[0]
+        path = filedialog.asksaveasfilename(
+            parent=self.root, initialdir=self.start_dir(), defaultextension='.pdf', title='Save PDF with markups',
+            initialfile=stem + ('' if self.carried else ' - marked up') + '.pdf', filetypes=[('PDF file', '*.pdf')])
+        if not path:
+            return
+        same = os.path.exists(path) and os.path.samefile(path, self.pdf_path)
+        if same and not self.carried:
+            messagebox.showinfo(APP, 'Choose a new name. The original PDF is always left as it is.', parent=self.root)
+            return
+        record = dict(self.lib.data['docs'].get(self.fp) or {})
+        record.pop('filter', None)
+        sub = self.lib.subset(ids)
+        sub.data['schema'] = dict(sch.subset_used(self.schema, {r['layer'] for r in sub.data['features'].values()}))
+        package = {'format': pdfsave.FORMAT, 'version': 1, 'fp': self.fp, 'record': record, 'library': sub.to_text()}
+        try:
+            target = path + '.new' if same else path
+            done = pdfsave.save_copy(self.pdf_path, target, pages, package, placed)
+            if same:            # saving over the marked-up copy that is open: let go of it, swap, take it up again
+                self.doc.close()
+                try:
+                    os.replace(target, path)
+                finally:
+                    self.doc = fitz.open(path)
+                    pdfsave.remove_drawn(self.doc)
+                    self.dlist = self.base_cache = None
+                    if os.path.exists(target):
+                        os.remove(target)
+                self.redraw()
+        except Exception as exc:
+            messagebox.showerror(APP, 'The PDF could not be saved. If that file is open in another program, close it '
+                                 'or pick another name.\n\n%s' % exc, parent=self.root)
+            return
+        geo_note = ('It is still georeferenced.' if any(self.page_georefs(i) for i in pages) else
+                    'This PDF has no georeferencing, so the copy has none either.')
+        note = '%d markup%s saved into\n\n%s\n\n%s%s' % (
+            len(ids), '' if len(ids) == 1 else 's', path, geo_note,
+            '' if same else ' The PDF you have open was not changed.')
+        if done['failed']:
+            note += '\n\n%d could not be drawn, but their data is in the file.' % done['failed']
+        if messagebox.askyesno(APP, note + '\n\nShow the file in its folder?', parent=self.root):
             self.reveal(path)
 
     # ------------------------------------------------------------- updates
@@ -4236,6 +4366,8 @@ class Glyph:
             'a feature type or group to hide it. Select a markup and press M to keep it on this map only.\n\n'
             'Inventory lists every markup by the PDF it was drawn on, to export, back up or delete in bulk.\n\n'
             'BRINGING SHAPES IN AND OUT\n'
+            'Share › Save PDF makes a copy of the PDF with the markups in it, still georeferenced.\n'
+            'Map › This Map Only hides markups that came from other maps.\n'
             'File › Import takes shapefiles, KML/KMZ and other GlyphPDF libraries. File › Export makes the\n'
             'office ZIP (GeoPackage, shapefiles, KMZ) or a KMZ on its own.\n\n'
             'MOVING AROUND\n'

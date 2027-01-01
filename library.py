@@ -63,7 +63,11 @@ def fingerprint(path):
 def _read_file(path):
     """Parse and verify one library file. Raises ValueError when it cannot be trusted."""
     with open(path, 'r', encoding='utf-8') as handle:
-        text = handle.read()
+        return parse(handle.read())
+
+
+def parse(text):
+    """The verified contents of a library given as text."""
     try:
         outer = json.loads(text)
     except ValueError:

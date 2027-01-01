@@ -136,6 +136,17 @@ ArcGIS Pro and Append each table into the feature class of the same name. The
 GeoPackage was checked with GDAL, not ArcGIS. The shapefiles are the fallback;
 their field names stop at 10 characters and the export README lists each one.
 
+SAVING MARKUPS INTO THE PDF
+Share > Save PDF writes a copy with the visible markups drawn in, in the legend
+symbols, on PDF layers named "GlyphPDF - <group>" that can be switched off. The
+original is never changed. The copy stays a GeoPDF: its map frames are untouched,
+and a page placed with control points gets its georeferencing written in. The
+markups and their attributes also travel inside the file, so opening the copy in
+GlyphPDF on another computer offers to add them to that library for editing and
+export. Anyone with the PDF can read that data; office database mappings are left
+out. Map > This Map Only hides markups that came from other maps, here and in the
+saved copy.
+
 IMPORTING
 Shapefile (needs its .prj; NAD83/WGS84 UTM, BC Albers or lon/lat), KML, KMZ.
 Shapes are matched to feature types: a shapefile named after a feature class
@@ -195,6 +206,7 @@ icons.py        toolbar icons           glyph.ico / glyph.png  application icon
 updater.py      update check + install  make_release.py writes latest.json
 installer.iss   Inno Setup script for GlyphPDF_Setup.exe
 default_list.py  built-in feature list  listbuild.py  lists from a database or CSV
+pdfsave.py      PDF copies with markups
 sourcedb.py     geodatabase / GeoPackage structure reader (read only)
 
 TESTED

@@ -63,7 +63,7 @@ Setup menu > Georeferencing).
 
 LAYOUT
 Laid out like a desktop GIS, in a light theme: a ribbon with Map, Edit, Share
-and Setup tabs, a Contents pane on the left (feature types by group, each with
+and Setup tabs, a Map markup panel on the left (feature types by group, each with
 a checkbox to turn it off or on) and an Attributes pane on the right. The status bar shows the view scale and UTM
 coordinates under the cursor.
 
@@ -136,6 +136,30 @@ ArcGIS Pro and Append each table into the feature class of the same name. The
 GeoPackage was checked with GDAL, not ArcGIS. Exports never show a database's own name:
 they are Logging Plan 1, Logging Plan 2 and so on, in the order of the feature list. The shapefiles are the fallback;
 their field names stop at 10 characters and the export README lists each one.
+
+TWO VIEWS
+A georeferenced PDF opens in the map view; any other PDF opens in the document view. The
+Document and Map buttons at the top right switch, and GlyphPDF remembers the choice for
+that file. Opening a PDF from Explorer adds a tab to a window that is already open.
+
+THE DOCUMENT VIEW
+- Read: tabs, continuous scrolling, thumbnails, bookmarks, search, links, full screen.
+- Comment: highlight, underline, strikeout, notes, text boxes, pen, shapes, stamps,
+  signatures (a picture of one, not a certificate) and pictures. They are saved as
+  standard PDF comments, added to the end of the file, so the original is not rewritten.
+- Fill in forms: text, tick boxes, choices.
+- Pages: rotate, delete, drag to reorder, insert, extract, split, combine; export as images
+  or text. Taking pages out or moving them rewrites the file; a removed page is really gone.
+- Print, including at true size for scaled maps.
+- Unsaved changes are kept aside every few seconds and offered back after a crash.
+Protected PDFs can be read but not changed. Not included: editing the page's original text,
+reading text out of scans, blacking out text, and checking or making certificate signatures.
+
+FEATURE LISTS FOR DIFFERENT WORK
+Click the list name at the top of the Map markup panel to switch: General Markup, Logging
+Plan, Site Inspection, Field Survey, Land and Property, or your own. A list decides what can
+be drawn and whether GlyphPDF asks for a block, site, survey or property name. Markups already
+drawn always stay, and your own list is set aside in the same menu when you switch away.
 
 IMPORTING KML, KMZ AND SHAPEFILES
 Map > Import reads the file and lists what is in it, one row per folder, colour, name or
@@ -231,6 +255,12 @@ FILES
 app.py          the program             geo.py        GeoPDF reading + projections
 library.py      the shape library       schema.py     feature lists
 symbols.py      map symbology           export.py     GeoPackage / shapefile / ZIP
+docview.py, docactions.py   the document view and its tools
+docfile.py      pages, form entries, undo and saving of a document
+annots.py       comments: drawing them, writing and reading them as PDF comments
+printing.py     printing through Windows
+instance.py     handing a file to a window that is already open
+starters.py     the ready-made feature lists
 importer.py     sorting and matching imported shapes
 gpkg.py         GeoPackage writer       interchange.py  KML/KMZ + shapefile import
 icons.py        toolbar icons           glyph.ico / glyph.png  application icon

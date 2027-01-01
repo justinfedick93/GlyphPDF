@@ -30,7 +30,7 @@ def _crosses_itself(ring):
     return False
 
 
-def review(features, layers, block_field):
+def review(features, layers, block_field, job=('Block name', 'block', True)):
     """features: export features ({'id', 'layer', 'pts', 'attrs', 'values'}). Returns [(text, [feature ids])]."""
     types = {l['id']: l for l in layers}
     found = collections.OrderedDict()
@@ -44,9 +44,9 @@ def review(features, layers, block_field):
             continue
         name, geom, pts = lyr['name'], lyr['geometry'], [tuple(p) for p in f['pts']]
         block = str((f.get('values') or {}).get(block_field, '')).strip()
-        if not block:
-            add('No block name', f['id'])
-        if geom == 'slope' and lyr['fields']:
+        if not block and job[2]:
+            add('No %s' % (job[0][:1].lower() + job[0][1:] if not job[0][:2].isupper() else job[0]), f['id'])
+        if geom == 'slope' and lyr['fields'] and lyr['fields'][0]['type'] == 'number':
             raw = str(f['attrs'].get(lyr['fields'][0]['name'], '')).strip()
             try:
                 value = float(raw.rstrip('%').strip()) if raw else None

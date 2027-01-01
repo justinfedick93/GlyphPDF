@@ -174,6 +174,22 @@ class Window(unittest.TestCase):
         self.assertNotEqual(next(f for f in a.features if f['id'] == tape['id'])['layer'], trail['id'])
         a.set_mode('pan')
 
+    def test_8_switch_lists(self):
+        a = self.app
+        before, drawn = a.schema, {f['id'] for f in a.features}
+        names = {l['name'] for l in before['layers']}
+        custom = dict(before, name='Our office')
+        a.schema = custom
+        a.use_list(program.starters.build('Field Survey'))
+        self.assertEqual((a.schema['name'], a.job[0]), ('Field Survey', 'Survey name'))
+        self.assertEqual({f['id'] for f in a.features}, drawn)                      # nothing drawn is lost
+        self.assertIn('Wetland', {l['name'] for l in a.schema['layers']})
+        self.assertIn('Survey', a.block_label.cget('text'))
+        self.assertIn('Our office', a.own_lists())                                  # and the old list was set aside
+        a.use_list_file(a.own_lists()['Our office'])
+        self.assertEqual({l['name'] for l in a.schema['layers']}, names)
+        self.assertEqual({f['id'] for f in a.features}, drawn)
+
     def test_4_walkthrough(self):
         self.app.start_tour()
         for _ in range(len(tour.STEPS) - 1):

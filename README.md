@@ -1,9 +1,9 @@
 # GlyphPDF
 
-PDF viewer and logging plan markup tool with a shared shape library.
+PDF viewer, map markup and field mapping, with a shared shape library.
 ATLAS Projects / Justin Fedick.
 
-- Opens any PDF; marks up georeferenced logging plan maps with legend symbology.
+- Opens any PDF; marks up georeferenced maps with ready-made or custom feature lists.
 - Keeps every markup in a shape library by ground position, so it shows on every map that overlaps it.
 - Imports shapefiles and KML/KMZ; exports GeoPackage, shapefiles and KMZ matched to your own geodatabase.
 - Builds its feature list from your own geodatabase, GeoPackage or a spreadsheet template.

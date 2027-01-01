@@ -278,7 +278,111 @@ def _fwd(p):
     p.arrow((22, 50), (78, 50), INK, 9, 22)
 
 
+def _sheet(p, x0=24, y0=10, x1=76, y1=90):
+    p.poly([(x0, y0), (x1 - 18, y0), (x1, y0 + 18), (x1, y1), (x0, y1)], fill=(255, 255, 255, 255))
+
+
+def _save(p, more=False):
+    p.poly([(14, 14), (72, 14), (86, 28), (86, 86), (14, 86)], fill=(255, 255, 255, 255))
+    p.rect(32, 14, 66, 36)
+    p.rect(28, 54, 72, 86, fill=BLUE, outline=None)
+    if more:
+        p.line([(80, 62), (80, 94)], BLUE, 9)
+        p.line([(64, 78), (96, 78)], BLUE, 9)
+
+
+def _print(p):
+    p.rect(28, 10, 72, 36, fill=(255, 255, 255, 255))
+    p.rect(12, 36, 88, 70, fill=(255, 255, 255, 255), r=6)
+    p.rect(28, 58, 72, 90, fill=(255, 255, 255, 255), outline=BLUE)
+    p.line([(38, 74), (62, 74)], BLUE, 5)
+
+
+def _find(p):
+    p.circle(42, 42, 27)
+    p.line([(62, 62), (86, 86)], BLUE, 11)
+
+
+def _actual(p):
+    _sheet(p)
+    p.text(50, 56, '1:1', 30, BLUE)
+
+
+def _letters(p, how):
+    if how == 'highlight':
+        p.rect(10, 26, 90, 78, fill=(255, 224, 70, 255), outline=None)
+    p.text(50, 50, 'Ab', 54)
+    if how == 'underline':
+        p.line([(14, 84), (86, 84)], BLUE, 8)
+    elif how == 'strike':
+        p.line([(10, 54), (90, 54)], RED, 7)
+
+
+def _note(p):
+    p.poly([(12, 16), (88, 16), (88, 66), (48, 66), (30, 86), (30, 66), (12, 66)], fill=(255, 236, 130, 255))
+    p.line([(28, 33), (72, 33)], w=5)
+    p.line([(28, 49), (60, 49)], w=5)
+
+
+def _textbox(p):
+    p.rect(12, 20, 88, 80, fill=(255, 255, 255, 255), outline=BLUE)
+    p.text(50, 50, 'T', 50)
+
+
+def _stamp(p):
+    p.circle(50, 24, 14, fill=(255, 255, 255, 255))
+    p.line([(50, 38), (50, 58)], w=12)
+    p.rect(20, 56, 80, 72, fill=(255, 255, 255, 255))
+    p.line([(20, 88), (80, 88)], BLUE, 8)
+
+
+def _sign(p):
+    p.line([(10, 62), (24, 34), (32, 30), (30, 48), (22, 66), (30, 66), (44, 46), (44, 64), (56, 48), (58, 64), (72, 56), (90, 54)], BLUE, 6)
+    p.line([(10, 84), (90, 84)], w=5)
+
+
+def _picture(p):
+    p.rect(10, 18, 90, 82, fill=(255, 255, 255, 255))
+    p.circle(32, 38, 8, fill=(255, 190, 60, 255), outline=None)
+    p.poly([(18, 75), (42, 48), (56, 62), (68, 50), (83, 75)], fill=BLUE, outline=None)
+
+
+def _turn(p, right):
+    f = (lambda x: x) if right else (lambda x: 100 - x)
+    p.poly([(f(30), 44), (f(74), 44), (f(74), 90), (f(30), 90)], fill=(255, 255, 255, 255))
+    p.arc(50, 46, 32, *((190, 300) if right else (240, 350)), color=BLUE, w=8)
+    p.head((f(70), 20), 50 if right else 130, 18, BLUE, 8)
+
+
+def _pages(p, how):
+    if how == 'combine':
+        _sheet(p, 8, 10, 44, 56)
+        _sheet(p, 56, 10, 92, 56)
+        p.arrow((50, 60), (50, 92), BLUE, 9, 18)
+    elif how == 'split':
+        _sheet(p, 30, 8, 70, 50)
+        p.arrow((40, 58), (20, 88), BLUE, 8, 17)
+        p.arrow((60, 58), (80, 88), BLUE, 8, 17)
+    else:
+        _sheet(p, 14, 10, 62, 90)
+        if how == 'extract':
+            p.arrow((40, 50), (94, 50), BLUE, 9, 20)
+        elif how == 'insert':
+            p.arrow((94, 50), (40, 50), BLUE, 9, 20)
+        else:
+            p.line([(78, 34), (78, 66)], BLUE, 9)
+            p.line([(62, 50), (94, 50)], BLUE, 9)
+
+
 DRAW = {
+    'save': _save, 'saveas': lambda p: _save(p, True), 'print': _print, 'find': _find, 'actual': _actual,
+    'highlight': lambda p: _letters(p, 'highlight'), 'underline': lambda p: _letters(p, 'underline'), 'strike': lambda p: _letters(p, 'strike'),
+    'note': _note, 'textbox': _textbox, 'line': lambda p: p.line([(16, 84), (84, 16)], BLUE, 8),
+    'arrow': lambda p: p.arrow((16, 84), (82, 18), BLUE, 8, 28), 'rect': lambda p: p.rect(12, 24, 88, 76, outline=BLUE),
+    'ellipse': lambda p: p.d.ellipse([v * SS for v in (10, 24, 90, 76)], outline=BLUE, width=7 * SS), 'stamp': _stamp, 'sign': _sign,
+    'picture': _picture, 'rot_left': lambda p: _turn(p, False), 'rot_right': lambda p: _turn(p, True),
+    'extract': lambda p: _pages(p, 'extract'), 'insert': lambda p: _pages(p, 'insert'), 'blank': lambda p: _pages(p, 'blank'),
+    'combine': lambda p: _pages(p, 'combine'), 'split': lambda p: _pages(p, 'split'),
     'open': _open, 'import': _import, 'explore': _explore, 'zoom_in': lambda p: _zoom(p, True),
     'zoom_out': lambda p: _zoom(p, False), 'full': _full, 'width': _width, 'text': _text, 'gear': _gear,
     'select': _select, 'clear': _clear, 'create': _create, 'modify': _modify, 'table': _table,

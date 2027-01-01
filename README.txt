@@ -1,0 +1,179 @@
+GLYPH - PDF viewer and logging plan markup tool, with a shared shape library
+ATLAS Projects / Justin Fedick
+
+BUILD
+Double-click Build_EXE.cmd on Windows with Python 3 installed.
+The result is dist\Glyph.exe. Techs get the installer, Glyph_Setup.exe (see below).
+Install_Shell_Integration.cmd adds "Open with Glyph" to the right-click menu
+for PDFs (it does not change the default PDF program).
+
+WHAT IT DOES
+- Opens any PDF: zoom, pan, pages, copy text out of it.
+- Marks up logging plan maps with your legend's feature types and symbols.
+- Keeps every markup in a shape library by its position on the ground, so it
+  shows on every georeferenced map that overlaps it.
+- Imports shapefiles, KML/KMZ and other Glyph libraries.
+- Exports one ZIP for the office: a GeoPackage per geodatabase (exact field
+  names), shapefiles, a KMZ, and the markups as a small library to merge.
+
+THE SHAPE LIBRARY
+One file, by default Documents\Glyph\Glyph Library.glyphlib. File > Library
+opens another one or starts a new one (one per client, if you like). The
+feature list lives in the library, so list and shapes travel together.
+
+Built not to corrupt:
+- Every change is saved within a couple of seconds; there is no Save step.
+- A save writes a complete new file, checks it reads back, then swaps it in
+  with one atomic rename. A crash or power cut leaves the old file or the new
+  one, never half of each.
+- The file carries a checksum. A damaged or half-synced copy is detected, not
+  trusted.
+- A backup is kept every few minutes in "<library name> backups" beside it
+  (newest 40). If the library fails its check, the newest good backup opens
+  automatically and the damaged file is set aside, not deleted.
+  File > Library > Restore from a backup goes back by hand.
+- Markups have their own ids and edit times, so two copies of a library merge
+  cleanly: File > Import > Glyph library. Newest edit wins, nothing doubles up.
+Limit: it is one writer at a time. Two people saving to the same file in a
+shared folder will overwrite each other; have each tech send an export and
+merge them instead.
+
+MARKUP INVENTORY
+Inventory (toolbar, or Ctrl+I) lists everything in the library by the PDF it
+was drawn on, or the file it was imported from, with the feature types under
+each, the blocks, who drew them and when. Group by Block instead if you prefer.
+Select rows, then:
+- Delete selected: removes them from the library and every map. A backup of
+  the library as it stood is kept first, so it can be undone.
+- Export selected: the same office ZIP, for just those markups.
+- Save selected as library: a small .glyphlib of just those, to archive or hand on.
+- Back up whole library: a dated copy wherever you choose.
+- Inventory to CSV: one row per markup (source PDF, type, block, attributes,
+  position, who and when).
+Each markup keeps the name of its PDF even if that PDF is later moved or deleted.
+
+WHAT SHOWS ON A MAP
+The box above the feature list: everything on this map / only what was drawn
+on this map / only the current block. Click the dot beside a feature type or a
+group heading to hide or show it. Select a markup and press M to keep it on
+this map only. Deleting a markup removes it from the library, on every map.
+A PDF with no georeferencing can still be marked up; those markups stay with
+that PDF and are left out of exports (or add control points under
+Setup > Map settings).
+
+LAYOUT
+Laid out like a desktop GIS, in a light theme: a ribbon with Map, Edit, Share
+and Setup tabs, a Contents pane on the left (feature types by group, each with
+a checkbox to turn it off or on) and an Attributes pane on the right. The status bar shows the view scale and UTM
+coordinates under the cursor.
+
+PREFERENCES
+Setup > Preferences, per computer: show the full attribute table for the
+selected markup (off by default, so a tech sees only what they fill in),
+snapping, updates, and the update address. "Update automatically" (on by default)
+downloads new versions in the background and installs them when Glyph closes;
+with it off, Glyph asks first. Glyph checks every time it is launched, every
+hour, every day, every week or never.
+Help > About shows the version, where Glyph is installed and which library is
+in use.
+
+CHANGING A MARKUP
+Edit tab > Select, then click the markup.
+- Attributes pane: shows only what the tech fills in for that feature (for
+  example Slope % or FC number) and lets them change its feature type. A change
+  applies on Enter or when they click away. Turn on "Show the full
+  attribute table" under Setup > Preferences for the office view: block / CP / licence per markup,
+  "Show on this map only", measurements and the PDF it came from.
+- Move it: drag it.
+- Reshape a line or polygon: drag a square to move a vertex, drag a small
+  circle between two squares to add one, right-click a square to remove it.
+- Slope arrow: drag the square to move the point, the round handle to turn it.
+- Delete: the Delete key or the button in the pane. Ctrl+Z undoes any of this.
+The change is saved to the library and shows on every map.
+
+DRAWING
+Click a feature in the list, then draw.
+     Point            one click
+     Slope Arrow      draw a short line pointing downslope. It is saved as ONE
+                      POINT at the middle of the line, shown as an arrow the
+                      size of the ones printed on the plan. Its angle is
+                      0 = north, 90 = east, clockwise, from UTM grid north.
+     Line / polygon   click each corner; double-click, Enter or right-click ends
+Block, CP, Licence and FDU are asked once per map (Setup > Map settings) and
+stamped on every markup drawn on it.
+
+DATABASES
+The built-in list is mapped to two geodatabases, Yucwmenlucwu and Gorman
+Group. Each markup is written to both, in each one's own feature class, field
+names and domain codes. Example, one slope arrow drawn with 64 %:
+    Yucwmenlucwu   HARVESTPOINT   Feature=Slope       Feature_ID=64   Angle=135
+    Gorman Group   HarvestPoint   PointFeature=Slope  Slope=64        Angle=135
+Database_mapping.csv lists where every feature type goes; change any line under
+Feature list > (pick the type) > Database. Every output table carries all the
+fields of the real feature class, in order, so loading is an Append with
+matching names: add the .gpkg in ArcMap 10.2.2+ or ArcGIS Pro and Append each
+table into the feature class of the same name. The GeoPackage was checked here
+with GDAL, not ArcGIS. The shapefiles are the fallback; their field names stop
+at 10 characters and the export README lists each shortened name.
+
+IMPORTING
+Shapefile (needs its .prj; NAD83/WGS84 UTM, BC Albers or lon/lat), KML, KMZ.
+Shapes are matched to feature types: a shapefile named after a feature class
+with that database's coded values (e.g. HARVESTPOINT with Feature=FC) becomes
+that type, values and block included; a KML folder or FEATURE field named
+after a type does the same. Anything else lands in the "Imported" group.
+Polygon holes are dropped.
+
+FEATURE LISTS AND GROUPS
+Feature list > edit > Save list to file (.gfl), ticking only the groups a tech
+needs. They load it with Feature list > Load list from file (replace or add).
+
+INSTALLING AND UPDATES
+Installing: give a new tech Glyph_Setup.exe from the newest GitHub release. It
+is a normal installer wizard that installs into C:\Program Files\Glyph for
+everyone on the computer, so Windows asks for administrator approval. It adds
+Start Menu and optional Desktop shortcuts and "Open with Glyph" for PDFs, and
+shows up in "Add or remove programs". Uninstalling never touches the shape
+library in Documents.
+
+Updates come from the GitHub repository's Releases. config.json points at
+   https://github.com/justinfedick93/GlyphPDF/releases/latest/download/latest.json
+Each installed copy checks that address as set in Preferences, downloads a newer
+version's installer and refuses it unless its sha256 matches. When Glyph closes
+the installer runs: Windows asks for administrator approval and the program is
+replaced. Glyph opens again if you chose "Close and update now". If approval is refused, the current
+version stays (it has to be started again by hand) and the update is offered
+again next time.
+
+To release a new version:
+1. Change VERSION near the top of app.py to a higher number and commit it to
+   the main branch (this can be done in GitHub's web editor).
+2. GitHub builds Glyph.exe and the installer on a Windows machine and publishes
+   a release with Glyph_Setup.exe, latest.json and Logging_Plan.gfl
+   (.github/workflows/release.yml). Nothing is built if a release for that
+   version already exists.
+3. Every installed copy offers it at its next start.
+To build and publish by hand instead: install Inno Setup, run Build_EXE.cmd,
+then Make_Release.cmd, then attach dist\Glyph_Setup.exe and dist\latest.json to a new GitHub release.
+
+A new feature list alone can be pushed the same way: raise "revision" in
+Logging_Plan.gfl and release; each copy offers it and keeps existing markups.
+Windows may show a SmartScreen warning for an unsigned program the first time.
+The release files are public: anyone can download the program, and the
+program contains the two clients' database structure.
+
+FILES
+app.py          the program             geo.py        GeoPDF reading + projections
+library.py      the shape library       schema.py     feature lists
+symbols.py      map symbology           export.py     GeoPackage / shapefile / ZIP
+gpkg.py         GeoPackage writer       interchange.py  KML/KMZ + shapefile import
+icons.py        toolbar icons           glyph.ico / glyph.png  application icon
+updater.py      update check + install  make_release.py writes latest.json
+installer.iss   Inno Setup script for Glyph_Setup.exe
+profiles_data.py  built-in list + database mappings
+
+TESTED
+On Linux against TFL55_22-SW-01_LoggingPlanMap.pdf and both geodatabases.
+Not run here: the Windows EXE build, installing and updating on
+Windows, the GitHub build workflow, loading the export into ArcGIS, and the
+Open-with shell integration.

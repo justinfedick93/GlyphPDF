@@ -1,0 +1,3975 @@
+"""Glyph — PDF viewer and logging plan markup tool with a shared shape library."""
+import copy
+import csv
+import datetime
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import zipfile
+import threading
+import time
+import tkinter as tk
+from tkinter import colorchooser, filedialog, messagebox, ttk
+
+try:
+    import pymupdf as fitz
+except ImportError:  # older PyMuPDF
+    import fitz
+from PIL import Image, ImageTk
+
+import export
+import geo
+import icons
+import interchange
+import library
+import schema as sch
+import symbols
+import updater
+
+APP = 'Glyph'
+VERSION = '1.8.7'
+# Light theme. BG is the dialog / window surface; the map sits on CANVAS.
+BG = '#f7f8f9'
+CANVAS = '#dde1e6'
+PANEL = '#f3f4f6'        # ribbon body
+PANEL2 = '#ffffff'       # panes, tab strip
+LINE = '#d9dde2'         # hairlines between regions
+BTN = '#e9ecef'
+BTN_ON = '#d3e6f8'       # the active tool
+BTN_HOVER = '#e3eefa'
+BTN_HI = '#0b6bcb'       # primary action
+ACCENT = '#0b6bcb'
+TEXT = '#1f2328'
+MUTED = '#6b7480'
+WARN = '#fff4ce'
+FONT = 'Segoe UI'
+SEMIBOLD = 'Segoe UI Semibold'       # None when the system has no semibold cut
+MONO = 'Consolas'
+
+
+def semi(size):
+    """A semibold font for headings: the real cut where it exists, bold otherwise."""
+    return (SEMIBOLD, size) if SEMIBOLD else (FONT, size, 'bold')
+
+
+def resolve_fonts(root):
+    """Pick the interface font once the window system is up.
+
+    Windows has Segoe UI, the same face the system and most desktop GIS programs
+    use. Elsewhere the first clean sans-serif available is taken, so the program
+    never falls back to a typewriter face.
+    """
+    global FONT, SEMIBOLD
+    import tkinter.font as tkfont
+    have = {f.lower(): f for f in tkfont.families(root)}
+    for name in ('Segoe UI', 'Inter', 'Helvetica Neue', 'Noto Sans', 'DejaVu Sans', 'Liberation Sans',
+                 'Arial', 'Helvetica', 'Latin Modern Sans'):
+        if name.lower() in have:
+            FONT = have[name.lower()]
+            break
+    SEMIBOLD = have.get((FONT + ' Semibold').lower())
+    for named in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont', 'TkHeadingFont', 'TkTooltipFont'):
+        try:
+            tkfont.nametofont(named, root=root).configure(family=FONT, size=9)
+        except tk.TclError:
+            pass
+PROJECT_FORMAT = 'glyph-plan-project'
+MIN_ZOOM, MAX_ZOOM = 0.05, 32.0
+PICK_PX = 8
+FILTERS = {'all': 'Show: everything on this map', 'map': 'Show: only drawn on this map',
+           'block': 'Show: current block only'}
+GEOM_ICON = {'point': '●', 'slope': '➚', 'line': '╱', 'polygon': '▰'}
+
+
+def resource(name):
+    return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__))), name)
+
+
+def set_icon(win):
+    path = resource('glyph.ico')
+    if os.path.isfile(path):
+        try:
+            win.iconbitmap(path)
+        except tk.TclError:
+            try:        # platforms that cannot take an .ico
+                win._glyph_icon = ImageTk.PhotoImage(Image.open(resource('glyph.png')).resize((64, 64)))
+                win.iconphoto(False, win._glyph_icon)
+            except Exception:
+                pass
+
+
+def make_button(parent, label, action, emphasis=False, **kw):
+    """A flat push button; `emphasis` makes it the blue primary action."""
+    opts = dict(bg=BTN_HI if emphasis else BTN, fg='white' if emphasis else TEXT,
+                activebackground='#0957a8' if emphasis else '#c9dff5',
+                activeforeground='white' if emphasis else TEXT, relief='flat', bd=0, padx=14, pady=6,
+                font=(FONT, 9), cursor='hand2', highlightthickness=0)
+    opts.update(kw)
+    b = tk.Button(parent, text=label, command=action, **opts)
+    idle = opts['bg']
+    hover = '#0a5fb4' if emphasis else '#dfe3e8'
+    b.bind('<Enter>', lambda e: b.cget('bg') == idle and b.config(bg=hover))
+    b.bind('<Leave>', lambda e: b.cget('bg') == hover and b.config(bg=idle))
+    return b
+
+
+def dist_to_segment(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    den = dx * dx + dy * dy
+    t = 0.0 if den == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / den))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def point_in_polygon(px, py, pts):
+    inside = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+# ==========================================================================
+# Dialogs
+# ==========================================================================
+class Dialog(tk.Toplevel):
+    """Modal dark dialog. Subclasses fill self.body and set self.result."""
+
+    def __init__(self, parent, title):
+        super().__init__(parent)
+        self.withdraw()
+        self.title(title)
+        self.configure(bg=BG)
+        self.transient(parent)
+        set_icon(self)
+        self.result = None
+        self.body = tk.Frame(self, bg=BG, padx=22, pady=18)
+        self.body.pack(fill='both', expand=True)
+        self.buttons = tk.Frame(self, bg=BG, padx=22)
+        self.buttons.pack(fill='x', pady=(0, 18))
+        self.bind('<Escape>', lambda e: self.cancel())
+        self.protocol('WM_DELETE_WINDOW', self.cancel)
+
+    def label(self, parent, text, **kw):
+        opts = dict(bg=BG, fg='#3b424a', font=(FONT, 10), anchor='w')
+        opts.update(kw)
+        return tk.Label(parent, text=text, **opts)
+
+    def entry(self, parent, var=None, width=28):
+        return tk.Entry(parent, textvariable=var, width=width, bg='#ffffff', fg=TEXT,
+                        insertbackground=TEXT, relief='flat', font=(FONT, 10),
+                        highlightthickness=1, highlightbackground='#c4c9cf', highlightcolor=ACCENT)
+
+    def ok_cancel(self, ok_text='OK'):
+        make_button(self.buttons, 'Cancel', self.cancel).pack(side='right')
+        make_button(self.buttons, ok_text, self.ok, True, padx=22).pack(side='right', padx=(0, 8))
+
+    def ok(self):
+        self.destroy()
+
+    def cancel(self):
+        self.result = None
+        self.destroy()
+
+    def run(self, focus=None):
+        self.update_idletasks()
+        p = self.master
+        x = p.winfo_rootx() + (p.winfo_width() - self.winfo_reqwidth()) // 2
+        y = p.winfo_rooty() + (p.winfo_height() - self.winfo_reqheight()) // 3
+        self.geometry('+%d+%d' % (max(0, x), max(0, y)))
+        self.deiconify()
+        self.grab_set()
+        (focus or self).focus_set()
+        self.wait_window()
+        return self.result
+
+
+class AttrDialog(Dialog):
+    """Fill in the custom fields for one feature."""
+
+    def __init__(self, parent, layer, attrs, title=None):
+        super().__init__(parent, title or layer['name'])
+        self.layer = layer
+        self.vars = {}
+        self.first = None
+        self.label(self.body, layer['name'], fg=TEXT, font=semi(13)).grid(
+            row=0, column=0, columnspan=2, sticky='w', pady=(0, 12))
+        self.shown = {}     # field -> {text shown in the pick list: stored code}
+        for r, fld in enumerate(layer['fields'], 1):
+            text = fld.get('label') or fld['name']
+            self.label(self.body, text).grid(row=r, column=0, sticky='w', padx=(0, 14), pady=4)
+            current = str(attrs.get(fld['name'], fld.get('default', '')))
+            if fld['choices']:
+                labels = fld.get('labels') or {}
+                shown = {('%s  -  %s' % (c, labels[c]) if labels.get(c) else c): c for c in fld['choices']}
+                self.shown[fld['name']] = shown
+                var = tk.StringVar(value=next((k for k, v in shown.items() if v == current), current))
+                w = ttk.Combobox(self.body, textvariable=var, values=list(shown),
+                                 state='readonly', width=28, font=(FONT, 10))
+            else:
+                var = tk.StringVar(value=current)
+                w = self.entry(self.body, var)
+            w.grid(row=r, column=1, sticky='we', pady=4, ipady=3)
+            self.vars[fld['name']] = var
+            if self.first is None:
+                self.first = w
+        self.err = self.label(self.body, '', fg='#b3261e')
+        self.err.grid(row=len(layer['fields']) + 1, column=0, columnspan=2, sticky='w')
+        self.ok_cancel()
+        self.bind('<Return>', lambda e: self.ok())
+
+    def run(self, focus=None):
+        if isinstance(self.first, tk.Entry):
+            self.first.select_range(0, 'end')
+            self.first.icursor('end')
+        return super().run(self.first)
+
+    def ok(self):
+        out = {}
+        for fld in self.layer['fields']:
+            val = self.vars[fld['name']].get().strip()
+            val = self.shown.get(fld['name'], {}).get(val, val)
+            if fld['type'] == 'number' and val and export._number(val) is None:
+                self.err.config(text='%s must be a number.' % (fld.get('label') or fld['name']))
+                return
+            out[fld['name']] = val
+        self.result = out
+        self.destroy()
+
+
+class FieldDialog(Dialog):
+    def __init__(self, parent, fld=None):
+        super().__init__(parent, 'Field')
+        fld = fld or sch.field('')
+        self.keep_labels = dict(fld.get('labels') or {})
+        self.name = tk.StringVar(value=fld['name'])
+        self.ask = tk.StringVar(value=fld.get('label') if fld.get('label') != fld['name'] else '')
+        self.type = tk.StringVar(value=fld['type'])
+        self.choices = tk.StringVar(value=', '.join(fld['choices']))
+        self.default = tk.StringVar(value=fld['default'])
+        self.show = tk.StringVar(value=fld.get('show', ''))
+        b = self.body
+        rows = (('Field name', self.name, 'A short key, up to 10 letters, digits or _. Use it as {NAME} in a database mapping.'),
+                ('Question', self.ask, 'What the tech sees, e.g. "Slope %". Optional.'),
+                (None, None, None),
+                ('Pick list', self.choices, 'Optional. Comma-separated values the tech must choose from.'),
+                ('Default', self.default, ''),
+                ('Map label', self.show, 'Optional. How the value is written on the map, e.g. "FC {}" or "{}%".'))
+        r = 0
+        for cap, var, hint in rows:
+            if cap is None:
+                self.label(b, 'Type').grid(row=r, column=0, sticky='w', pady=4)
+                ttk.Combobox(b, textvariable=self.type, values=('text', 'number'), state='readonly',
+                             width=12).grid(row=r, column=1, sticky='w')
+                r += 1
+                continue
+            self.label(b, cap).grid(row=r, column=0, sticky='w', pady=4, padx=(0, 12))
+            e = self.entry(b, var, 44)
+            e.grid(row=r, column=1, sticky='we', ipady=3)
+            if cap == 'Field name':
+                self.first = e
+            r += 1
+            if hint:
+                self.label(b, hint, fg=MUTED, font=(FONT, 9)).grid(row=r, column=1, sticky='w')
+                r += 1
+        self.err = self.label(b, '', fg='#b3261e')
+        self.err.grid(row=r, column=0, columnspan=2, sticky='w')
+        self.ok_cancel()
+        self.bind('<Return>', lambda ev: self.ok())
+
+    def ok(self):
+        name = sch.clean_field_name(self.name.get())
+        if not name:
+            self.err.config(text='Give the field a name.')
+            return
+        if name in sch.RESERVED:
+            self.err.config(text='%s is filled in automatically; pick another name.' % name)
+            return
+        choices = [c.strip() for c in self.choices.get().split(',') if c.strip()]
+        self.result = sch.field(name, self.type.get(), choices, self.default.get().strip(),
+                                label=self.ask.get().strip() or name, show=self.show.get().strip())
+        self.result['labels'] = {k: v for k, v in self.keep_labels.items() if k in choices}
+        self.destroy()
+
+
+class FeatureListEditor(Dialog):
+    """Build the list of feature types a tech can draw."""
+
+    def __init__(self, parent, schema, used_counts, start_dir):
+        super().__init__(parent, 'Feature list')
+        self.schema = copy.deepcopy(schema)
+        self.used = used_counts
+        self.start_dir = start_dir
+        self.current = None
+        self.loading = False
+        b = self.body
+        top = tk.Frame(b, bg=BG)
+        top.grid(row=0, column=0, columnspan=2, sticky='we', pady=(0, 10))
+        self.label(top, 'List name').pack(side='left', padx=(0, 8))
+        self.list_name = tk.StringVar(value=self.schema['name'])
+        self.entry(top, self.list_name, 30).pack(side='left', ipady=3)
+        make_button(top, 'Reset to built-in list', self.reset).pack(side='right')
+        make_button(top, 'Save list to file…', self.export_file).pack(side='right', padx=6)
+        make_button(top, 'Load list from file…', self.import_file).pack(side='right')
+
+        left = tk.Frame(b, bg=BG)
+        left.grid(row=1, column=0, sticky='ns')
+        self.listbox = tk.Listbox(left, width=34, height=26, bg='#ffffff', fg=TEXT, relief='flat',
+                                  selectbackground=BTN_ON, selectforeground=TEXT,
+                                  font=(FONT, 10), exportselection=False, activestyle='none',
+                                  highlightthickness=1, highlightbackground='#c4c9cf')
+        sb = ttk.Scrollbar(left, orient='vertical', command=self.listbox.yview)
+        self.listbox.config(yscrollcommand=sb.set)
+        self.listbox.grid(row=0, column=0, sticky='ns')
+        sb.grid(row=0, column=1, sticky='ns')
+        self.listbox.bind('<<ListboxSelect>>', lambda e: self.on_select())
+        row = tk.Frame(left, bg=BG)
+        row.grid(row=1, column=0, columnspan=2, sticky='we', pady=(8, 0))
+        for text, cmd in (('Add', self.add), ('Copy', self.duplicate), ('Delete', self.delete),
+                          ('Up', lambda: self.move(-1)), ('Down', lambda: self.move(1))):
+            make_button(row, text, cmd, padx=9, pady=5).pack(side='left', padx=(0, 4))
+
+        right = tk.Frame(b, bg=BG, padx=18)
+        right.grid(row=1, column=1, sticky='nsew')
+        self.v_name = tk.StringVar()
+        self.v_geom = tk.StringVar()
+        self.v_file = tk.StringVar()
+        self.v_width = tk.StringVar()
+        self.v_kind = tk.StringVar()
+        self.v_size = tk.StringVar()
+        self.v_text = tk.StringVar()
+        self.v_group = tk.StringVar()
+        r = 0
+        self.label(right, 'Name').grid(row=r, column=0, sticky='w', pady=4, padx=(0, 12))
+        self.entry(right, self.v_name, 34).grid(row=r, column=1, columnspan=2, sticky='w', ipady=3)
+        r += 1
+        self.label(right, 'Drawn as').grid(row=r, column=0, sticky='w', pady=4)
+        self.geom_box = ttk.Combobox(right, textvariable=self.v_geom, state='readonly', width=30,
+                                     values=[sch.GEOMETRY_LABELS[g] for g in sch.GEOMETRIES])
+        self.geom_box.grid(row=r, column=1, columnspan=2, sticky='w')
+        r += 1
+        self.label(right, 'Shapefile').grid(row=r, column=0, sticky='w', pady=4)
+        self.has_db = bool(self.schema.get('databases'))
+        self.entry(right, self.v_file, 34).grid(row=r, column=1, columnspan=2, sticky='w', ipady=3)
+        r += 1
+        self.label(right, 'Used when the list has no database attached. Types that share a name share a shapefile.',
+                   fg=MUTED, font=(FONT, 9), justify='left').grid(row=r, column=1, columnspan=2, sticky='w')
+        r += 1
+        self.map_box = None
+        if self.has_db:
+            self.label(right, 'Database').grid(row=r, column=0, sticky='nw', pady=4)
+            self.map_box = tk.Text(right, width=96, height=len(self.schema['databases']), wrap='none',
+                                   bg='#ffffff', fg=TEXT, insertbackground=TEXT, relief='flat',
+                                   font=(MONO, 9), highlightthickness=1, highlightbackground='#c4c9cf',
+                                   highlightcolor=ACCENT)
+            self.map_box.grid(row=r, column=1, columnspan=2, sticky='w', pady=4)
+            self.map_box.bind('<FocusOut>', lambda e: self.store_mapping())
+            r += 1
+            self.label(right, 'One line per database:  Name: FEATURECLASS | Field=value; Field=value\n'
+                              'Values may use {azimuth} {year} {today} {area_ha} {length_m}, a project field such\n'
+                              'as {Block}, or one of the custom fields below such as {SLOPE}.',
+                       fg=MUTED, font=(FONT, 9), justify='left').grid(row=r, column=1, columnspan=2, sticky='w')
+            r += 1
+        self.label(right, 'Symbol').grid(row=r, column=0, sticky='w', pady=4)
+        self.kind_box = ttk.Combobox(right, textvariable=self.v_kind, state='readonly', width=40)
+        self.kind_box.grid(row=r, column=1, columnspan=2, sticky='w')
+        r += 1
+        self.label(right, 'Colours').grid(row=r, column=0, sticky='w', pady=4)
+        crow = tk.Frame(right, bg=BG)
+        crow.grid(row=r, column=1, columnspan=2, sticky='w')
+        self.color_btns, self.color_lbls = [], []
+        for i in range(3):
+            btn = tk.Button(crow, width=4, relief='flat', bd=0, cursor='hand2',
+                            command=lambda i=i: self.pick_color(i))
+            btn.pack(side='left')
+            lab = self.label(crow, '', fg=MUTED, font=(FONT, 9), width=9)
+            lab.pack(side='left', padx=(4, 6))
+            self.color_btns.append(btn)
+            self.color_lbls.append(lab)
+        r += 1
+        self.label(right, 'Sizes').grid(row=r, column=0, sticky='w', pady=4)
+        wrow = tk.Frame(right, bg=BG)
+        wrow.grid(row=r, column=1, columnspan=2, sticky='w')
+        self.label(wrow, 'Line width (pt)').pack(side='left', padx=(0, 6))
+        ttk.Combobox(wrow, textvariable=self.v_width, width=5,
+                     values=('0.5', '0.7', '1', '1.2', '1.5', '2', '2.5', '3', '4')).pack(side='left')
+        self.size_lbl = self.label(wrow, 'Symbol size (pt)', width=15)
+        self.size_lbl.pack(side='left', padx=(14, 6))
+        self.size_box = ttk.Combobox(wrow, textvariable=self.v_size, width=5,
+                                     values=[str(v) for v in (6, 7.5, 9, 10.5, 12, 14, 16, 20)])
+        self.size_box.pack(side='left')
+        self.label(wrow, 'Letter').pack(side='left', padx=(14, 6))
+        self.text_entry = self.entry(wrow, self.v_text, 4)
+        self.text_entry.pack(side='left', ipady=2)
+        r += 1
+        self.label(right, 'Preview').grid(row=r, column=0, sticky='w', pady=4)
+        self.preview = tk.Label(right, bg='white', bd=0)
+        self.preview.grid(row=r, column=1, columnspan=2, sticky='w', pady=4)
+        r += 1
+        self.label(right, 'Group').grid(row=r, column=0, sticky='w', pady=4)
+        self.group_box = ttk.Combobox(right, textvariable=self.v_group, width=30)
+        self.group_box.grid(row=r, column=1, columnspan=2, sticky='w')
+        r += 1
+        self.label(right, 'Groups are the headings in the tech\'s feature list. Pick one or type a new name.\n'
+                          'A list file can be saved with only the groups you choose.', fg=MUTED,
+                   font=(FONT, 9), justify='left').grid(row=r, column=1, columnspan=2, sticky='w')
+        r += 1
+        self.label(right, 'Custom fields', fg=TEXT, font=semi(11)).grid(
+            row=r, column=0, columnspan=3, sticky='w', pady=(14, 2))
+        r += 1
+        self.label(right, 'What the tech is asked for each feature of this type.' if self.has_db else
+                   'FEATURE, PLAN_LABEL and BLOCK are added to every shapefile automatically.',
+                   fg=MUTED, font=(FONT, 9)).grid(row=r, column=0, columnspan=3, sticky='w')
+        r += 1
+        self.fields = ttk.Treeview(right, columns=('type', 'choices', 'default'), height=4,
+                                   selectmode='browse')
+        self.fields.heading('#0', text='Field')
+        self.fields.heading('type', text='Type')
+        self.fields.heading('choices', text='Pick list')
+        self.fields.heading('default', text='Default')
+        self.fields.column('#0', width=110)
+        self.fields.column('type', width=70)
+        self.fields.column('choices', width=200)
+        self.fields.column('default', width=80)
+        self.fields.grid(row=r, column=0, columnspan=3, sticky='we', pady=(4, 6))
+        self.fields.bind('<Double-1>', lambda e: self.edit_field())
+        r += 1
+        frow = tk.Frame(right, bg=BG)
+        frow.grid(row=r, column=0, columnspan=3, sticky='w')
+        for text, cmd in (('Add field', self.add_field), ('Edit', self.edit_field),
+                          ('Remove', self.remove_field)):
+            make_button(frow, text, cmd, padx=9, pady=5).pack(side='left', padx=(0, 4))
+        self.err = self.label(b, '', fg='#b3261e', wraplength=760, justify='left')
+        self.err.grid(row=2, column=0, columnspan=2, sticky='w', pady=(10, 0))
+        self.ok_cancel('Use this list')
+        for var in (self.v_name, self.v_geom, self.v_file, self.v_width, self.v_kind, self.v_size,
+                    self.v_text, self.v_group):
+            var.trace_add('write', lambda *a: self.store())
+        self.refresh_list(0)
+
+    # ----- list handling
+    def layers(self):
+        return self.schema['layers']
+
+    @staticmethod
+    def row_text(lyr):
+        return ' %s  %s    ·  %s' % (GEOM_ICON[lyr['geometry']], lyr['name'], sch.group_of(lyr))
+
+    def refresh_list(self, select=None):
+        self.listbox.delete(0, 'end')
+        for lyr in self.layers():
+            self.listbox.insert('end', self.row_text(lyr))
+        if select is not None and self.layers():
+            select = max(0, min(len(self.layers()) - 1, select))
+            self.listbox.selection_set(select)
+            self.listbox.see(select)
+        self.on_select()
+
+    def on_select(self):
+        self.store_mapping()
+        sel = self.listbox.curselection()
+        self.current = sel[0] if sel else None
+        self.loading = True
+        if self.current is None:
+            for v in (self.v_name, self.v_file):
+                v.set('')
+        else:
+            lyr = self.layers()[self.current]
+            st = symbols.style_of(lyr)
+            lyr['style'] = st
+            self.v_name.set(lyr['name'])
+            self.v_geom.set(sch.GEOMETRY_LABELS[lyr['geometry']])
+            self.v_file.set(lyr['file'])
+            self.v_width.set('%g' % lyr['width'])
+            self.v_size.set('%g' % float(st['size']))
+            self.v_text.set(st['text'])
+            self.v_group.set(lyr.get('group', ''))
+            self.group_box.config(values=sch.groups(self.schema))
+            if self.map_box is not None:
+                self.map_box.delete('1.0', 'end')
+                lines = []
+                for d in self.schema['databases']:
+                    t = (lyr.get('targets') or {}).get(d['name'])
+                    lines.append('%s: %s' % (d['name'], sch.describe_target(t) if t else ''))
+                self.map_box.insert('1.0', '\n'.join(lines))
+            locked = self.used.get(lyr['id'], 0) > 0
+            self.geom_box.config(state='disabled' if locked else 'readonly')
+        self.loading = False
+        self.show_geometry_options()
+        self.refresh_fields()
+
+    def show_geometry_options(self):
+        """Offer the symbols that suit this geometry and label the colour buttons to match."""
+        if self.current is None:
+            return
+        lyr = self.layers()[self.current]
+        geom = lyr['geometry']
+        st = symbols.style_of(lyr)
+        lyr['style'] = st
+        was = self.loading
+        self.loading = True
+        kinds = symbols.KINDS[geom]
+        self.kind_box.config(values=[lab for _, lab in kinds])
+        self.v_kind.set(dict(kinds)[st['kind']])
+        self.loading = was
+        kind = st['kind']
+        if geom == 'polygon':
+            caps = ['Outline', 'Fill' if kind in ('fill', 'hatch_fill') else '',
+                    'Hatch' if kind in ('hatch', 'hatch_fill') else 'Dots' if kind == 'dots' else '']
+        elif geom == 'line':
+            caps = ['Line', 'Band' if kind == 'double_dashed_band' else '', '']
+        elif geom == 'slope':
+            caps = ['Arrow', '', '']
+        else:
+            second = {'culvert': 'Bars', 'circle': 'Outline', 'square': 'Outline', 'burst': 'Outline',
+                      'letter_square': 'Outline', 'letter_circle': 'Outline'}.get(kind, '')
+            caps = ['Symbol', second, '']
+        colors = [lyr['color'], st['color2'], st['color3']]
+        for btn, lab, cap, col in zip(self.color_btns, self.color_lbls, caps, colors):
+            lab.config(text=cap)
+            btn.config(bg=col if cap else BG, activebackground=col if cap else BG,
+                       state='normal' if cap else 'disabled')
+        self.size_box.config(state='normal' if geom in ('point', 'slope') else 'disabled')
+        self.size_lbl.config(text='Arrow length (pt)' if geom == 'slope' else 'Symbol size (pt)')
+        self.text_entry.config(state='normal' if kind in symbols.LETTER_KINDS else 'disabled')
+        self.show_preview()
+
+    def show_preview(self):
+        if self.current is None:
+            return
+        try:
+            img = symbols.swatch(self.layers()[self.current], 150, 50, bg='#ffffff')
+            self.preview_photo = ImageTk.PhotoImage(img)
+            self.preview.config(image=self.preview_photo)
+        except Exception:
+            pass
+
+    def store(self):
+        if self.loading or self.current is None:
+            return
+        lyr = self.layers()[self.current]
+        st = symbols.style_of(lyr)
+        lyr['name'] = self.v_name.get().strip() or lyr['name']
+        for g, lab in sch.GEOMETRY_LABELS.items():
+            if lab == self.v_geom.get() and g != lyr['geometry']:
+                lyr['geometry'] = g
+                st['kind'] = symbols.DEFAULT_KIND[g]
+        for k, lab in symbols.KINDS[lyr['geometry']]:
+            if lab == self.v_kind.get():
+                st['kind'] = k
+        lyr['file'] = self.v_file.get()
+        try:
+            lyr['width'] = max(0.25, min(8.0, float(self.v_width.get())))
+        except ValueError:
+            pass
+        try:
+            st['size'] = max(4.0, min(30.0, float(self.v_size.get())))
+        except ValueError:
+            pass
+        st['text'] = self.v_text.get().strip()[:2]
+        lyr['style'] = st
+        lyr['group'] = self.v_group.get().strip()[:40]
+        lyr['anchor'] = 'middle' if lyr['geometry'] == 'slope' else 'start'
+        self.listbox.delete(self.current)
+        self.listbox.insert(self.current, self.row_text(lyr))
+        self.listbox.selection_set(self.current)
+        self.show_geometry_options()
+
+    def store_mapping(self):
+        """Read the database lines back into the selected feature type. Returns True when all are valid."""
+        if self.map_box is None or self.current is None or self.loading:
+            return True
+        lyr = self.layers()[self.current]
+        dbs = {d['name'].lower(): d for d in self.schema['databases']}
+        targets, problems = {}, []
+        for line in self.map_box.get('1.0', 'end').splitlines():
+            if not line.strip():
+                continue
+            name, _, rest = line.partition(':')
+            d = dbs.get(name.strip().lower())
+            if d is None:
+                problems.append('Unknown database "%s".' % name.strip())
+                continue
+            target, err = sch.parse_target(rest, d)
+            if err:
+                problems.append(err)
+            elif target:
+                targets[d['name']] = target
+        if problems:
+            self.err.config(text='%s: %s' % (lyr['name'], ' '.join(problems)))
+            return False
+        lyr['targets'] = targets
+        self.err.config(text='')
+        return True
+
+    def add(self):
+        base = self.layers()[self.current] if self.current is not None else None
+        lyr = sch.layer('New feature', base['geometry'] if base else 'point',
+                        base['file'] if base else 'FEATURES', '#ff3030')
+        lyr['group'] = base.get('group', '') if base else ''
+        at = (self.current + 1) if self.current is not None else len(self.layers())
+        self.layers().insert(at, lyr)
+        self.refresh_list(at)
+
+    def duplicate(self):
+        if self.current is None:
+            return
+        lyr = copy.deepcopy(self.layers()[self.current])
+        lyr['id'] = sch.new_id()
+        lyr['name'] += ' copy'
+        self.layers().insert(self.current + 1, lyr)
+        self.refresh_list(self.current + 1)
+
+    def delete(self):
+        if self.current is None:
+            return
+        lyr = self.layers()[self.current]
+        n = self.used.get(lyr['id'], 0)
+        if n:
+            messagebox.showwarning('Feature list', '"%s" has %d drawn feature(s) in this project. '
+                                   'Delete those features first.' % (lyr['name'], n), parent=self)
+            return
+        del self.layers()[self.current]
+        self.refresh_list(self.current)
+
+    def move(self, step):
+        i = self.current
+        if i is None or not 0 <= i + step < len(self.layers()):
+            return
+        ls = self.layers()
+        ls[i], ls[i + step] = ls[i + step], ls[i]
+        self.refresh_list(i + step)
+
+    def pick_color(self, which=0):
+        if self.current is None:
+            return
+        lyr = self.layers()[self.current]
+        st = symbols.style_of(lyr)
+        now = [lyr['color'], st['color2'], st['color3']][which]
+        col = colorchooser.askcolor(now, parent=self, title='Colour')[1]
+        if col:
+            if which == 0:
+                lyr['color'] = col
+            else:
+                st['color%d' % (which + 1)] = col
+            lyr['style'] = st
+            self.show_geometry_options()
+
+    # ----- fields
+    def refresh_fields(self):
+        self.fields.delete(*self.fields.get_children())
+        if self.current is None:
+            return
+        for i, f in enumerate(self.layers()[self.current]['fields']):
+            self.fields.insert('', 'end', iid=str(i), text=f['name'],
+                               values=(f['type'], ', '.join(f['choices']), f['default']))
+
+    def _field_index(self):
+        sel = self.fields.selection()
+        return int(sel[0]) if sel else None
+
+    def add_field(self):
+        if self.current is None:
+            return
+        fld = FieldDialog(self).run()
+        if fld:
+            flds = self.layers()[self.current]['fields']
+            if any(f['name'] == fld['name'] for f in flds):
+                messagebox.showwarning('Field', 'This feature type already has a %s field.' % fld['name'], parent=self)
+                return
+            flds.append(fld)
+            self.refresh_fields()
+
+    def edit_field(self):
+        i = self._field_index()
+        if self.current is None or i is None:
+            return
+        flds = self.layers()[self.current]['fields']
+        fld = FieldDialog(self, flds[i]).run()
+        if fld:
+            if any(f['name'] == fld['name'] for j, f in enumerate(flds) if j != i):
+                messagebox.showwarning('Field', 'This feature type already has a %s field.' % fld['name'], parent=self)
+                return
+            flds[i] = fld
+            self.refresh_fields()
+
+    def remove_field(self):
+        i = self._field_index()
+        if self.current is not None and i is not None:
+            del self.layers()[self.current]['fields'][i]
+            self.refresh_fields()
+
+    # ----- files
+    def cleaned(self):
+        self.store_mapping()
+        self.schema['name'] = self.list_name.get().strip() or 'Feature list'
+        return sch.normalise(self.schema)
+
+    def import_file(self):
+        path = filedialog.askopenfilename(parent=self, initialdir=self.start_dir,
+                                          filetypes=[('Glyph Plan feature list', '*.gfl'),
+                                                     ('Glyph Plan project', '*.gplan'), ('All files', '*.*')])
+        if not path:
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                data = json.load(handle)
+            if isinstance(data, dict) and 'schema' in data:
+                data = data['schema']
+            new = sch.normalise(data)
+        except Exception as exc:
+            messagebox.showerror('Feature list', 'Could not read that file.\n\n%s' % exc, parent=self)
+            return
+        ans = messagebox.askyesnocancel(
+            'Feature list', '"%s" has %d feature types in %d group(s).\n\n'
+            'Yes  =  replace the current list with it\nNo   =  add its feature types to the current list'
+            % (new['name'], len(new['layers']), len(sch.groups(new))), parent=self)
+        if ans is None:
+            return
+        if ans:
+            used_ids = {k for k, v in self.used.items() if v}
+            self.schema, self.id_map = sch.merge_keep_used(new, self.cleaned(), used_ids)
+        else:
+            self.schema, added = sch.add_missing(self.cleaned(), new)
+            self.err.config(text='Added %d feature type(s) from %s.' % (added, os.path.basename(path)))
+        self.list_name.set(self.schema['name'])
+        self.refresh_list(0)
+
+    def export_file(self):
+        data = self.cleaned()
+        problems = sch.validate(data)
+        if problems:
+            self.err.config(text='\n'.join(problems))
+            return
+        names = sch.groups(data)
+        if len(names) > 1:
+            picked = GroupChooser(self, data).run()
+            if not picked:
+                return
+            if len(picked) < len(names):
+                data = sch.subset(data, picked, picked[0] if len(picked) == 1 else data['name'])
+        path = filedialog.asksaveasfilename(parent=self, initialdir=self.start_dir, defaultextension='.gfl',
+                                            initialfile=sch.clean_file_name(data['name']) + '.gfl',
+                                            filetypes=[('Glyph Plan feature list', '*.gfl')])
+        if path:
+            sch.save(data, path)
+            self.err.config(text='Saved %s with %d feature type(s). Send this file to your tech.'
+                                 % (os.path.basename(path), len(data['layers'])))
+
+    def reset(self):
+        if not messagebox.askyesno('Feature list', 'Replace this list with the built-in logging plan list (with its database mappings)?', parent=self):
+            return
+        used_ids = {k for k, v in self.used.items() if v}
+        self.schema, self.id_map = sch.merge_keep_used(sch.default_schema(), self.schema, used_ids)
+        self.list_name.set(self.schema['name'])
+        self.refresh_list(0)
+
+    id_map = None
+
+    def ok(self):
+        if not self.store_mapping():
+            return
+        data = self.cleaned()
+        problems = sch.validate(data)
+        if problems:
+            self.err.config(text='\n'.join(problems))
+            return
+        self.result = (data, self.id_map or {})
+        self.destroy()
+
+
+class GroupChooser(Dialog):
+    """Pick which groups go into a saved list file."""
+
+    def __init__(self, parent, schema):
+        super().__init__(parent, 'Save list to file')
+        self.label(self.body, 'Which groups should this file contain?', fg=TEXT,
+                   font=semi(11)).pack(anchor='w', pady=(0, 8))
+        self.vars = []
+        for name in sch.groups(schema):
+            n = sum(1 for l in schema['layers'] if sch.group_of(l) == name)
+            var = tk.BooleanVar(value=True)
+            tk.Checkbutton(self.body, text='%s   (%d)' % (name, n), variable=var, bg=BG, fg='#3b424a',
+                           selectcolor='#ffffff', activebackground=BG, activeforeground=TEXT,
+                           font=(FONT, 10)).pack(anchor='w')
+            self.vars.append((name, var))
+        row = tk.Frame(self.body, bg=BG)
+        row.pack(anchor='w', pady=(8, 0))
+        make_button(row, 'All', lambda: self.set_all(True), padx=9, pady=4).pack(side='left', padx=(0, 4))
+        make_button(row, 'None', lambda: self.set_all(False), padx=9, pady=4).pack(side='left')
+        self.ok_cancel('Save…')
+
+    def set_all(self, value):
+        for _, var in self.vars:
+            var.set(value)
+
+    def ok(self):
+        self.result = [name for name, var in self.vars if var.get()]
+        self.destroy()
+
+
+class ProjectDialog(Dialog):
+    """Project fields (block, licence...), UTM zone and, only if the PDF is not georeferenced, control points."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent, 'Map settings')
+        self.app = app
+        b = self.body
+        self.vars = {}
+        self.first = None
+        r = 0
+        for item in app.schema['project_fields']:
+            var = tk.StringVar(value=app.pvals.get(item['name'], ''))
+            self.label(b, item['label']).grid(row=r, column=0, sticky='w', pady=4, padx=(0, 14))
+            if item['choices']:
+                w = ttk.Combobox(b, textvariable=var, values=item['choices'], width=28, font=(FONT, 10))
+            else:
+                w = self.entry(b, var, 30)
+            w.grid(row=r, column=1, sticky='w', ipady=3)
+            self.vars[item['name']] = var
+            if item['block'] or self.first is None:
+                self.first = w
+            r += 1
+        self.label(b, 'Stamped on every markup drawn on this map, in the fields each database uses.', fg=MUTED,
+                   font=(FONT, 9)).grid(row=r, column=1, sticky='w')
+        r += 1
+        names = [d['name'] for d in app.schema.get('databases') or []]
+        self.db = tk.StringVar(value=app.export_db if app.export_db in names else 'All')
+        if names:
+            self.label(b, 'Export for').grid(row=r, column=0, sticky='w', pady=(12, 4))
+            ttk.Combobox(b, textvariable=self.db, values=['All'] + names, state='readonly',
+                         width=28).grid(row=r, column=1, sticky='w', pady=(12, 4))
+            r += 1
+        base = r
+        auto = app.auto_zone()
+        self.zone = tk.StringVar(value='Auto' if app.zone is None else str(app.zone))
+        self.label(b, 'UTM zone (NAD83)').grid(row=base + 0, column=0, sticky='w', pady=(12, 4))
+        zrow = tk.Frame(b, bg=BG)
+        zrow.grid(row=base + 0, column=1, sticky='w', pady=(12, 4))
+        self.manual = any(len(v) >= 1 for v in app.gcps.values())
+        ttk.Combobox(zrow, textvariable=self.zone, state='disabled' if self.manual else 'readonly', width=8,
+                     values=['Auto'] + [str(z) for z in range(7, 23)]).pack(side='left')
+        note = ('   set by the control points' if self.manual else
+                '   Auto = zone %s for this map' % auto if auto else '   set when you add control points')
+        self.label(zrow, note, fg=MUTED, font=(FONT, 9)).pack(side='left')
+        self.label(b, 'Georeferencing', fg=TEXT, font=semi(11)).grid(
+            row=base + 1, column=0, columnspan=2, sticky='w', pady=(16, 2))
+        self.label(b, app.georef_summary(), justify='left', wraplength=520).grid(
+            row=base + 2, column=0, columnspan=2, sticky='w')
+        gcps = app.gcps.get(app.page_index, [])
+        self.label(b, 'Manual control points on this page: %d' % len(gcps), fg=MUTED).grid(
+            row=base + 3, column=0, columnspan=2, sticky='w', pady=(10, 4))
+        row = tk.Frame(b, bg=BG)
+        row.grid(row=base + 4, column=0, columnspan=2, sticky='w')
+        make_button(row, 'Add control point…', self.add_gcp, padx=9, pady=5).pack(side='left', padx=(0, 4))
+        make_button(row, 'Clear control points', self.clear_gcps, padx=9, pady=5).pack(side='left')
+        self.label(b, 'Only needed when the PDF has no built-in georeferencing. Click a known spot on the\n'
+                      'map, type its UTM easting and northing, and repeat for at least two spots.',
+                   fg=MUTED, font=(FONT, 9), justify='left').grid(row=base + 5, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        self.ok_cancel()
+        self.bind('<Return>', lambda e: self.ok())
+
+    def apply(self):
+        new = {k: v.get().strip() for k, v in self.vars.items() if v.get().strip()}
+        if new != self.app.pvals:
+            # markups drawn on this map under the old values follow the correction
+            old = self.app.pvals
+            for f in self.app.features:
+                if not f.get('values') or f.get('values') == old:
+                    f['values'] = dict(new)
+            self.app.pvals = new
+        self.app.export_db = None if self.db.get() == 'All' else self.db.get()
+        if not self.manual:
+            self.app.zone = None if self.zone.get() == 'Auto' else int(self.zone.get())
+        self.app.mark_dirty()
+
+    def add_gcp(self):
+        self.apply()
+        self.result = 'gcp'
+        self.destroy()
+
+    def clear_gcps(self):
+        self.apply()
+        self.app.gcps.pop(self.app.page_index, None)
+        self.app.view_force = True
+        self.app.mark_dirty()
+        self.result = 'reopen'
+        self.destroy()
+
+    def ok(self):
+        self.apply()
+        self.result = 'ok'
+        self.destroy()
+
+
+class ExportDialog(Dialog):
+    """What to export, and for which database."""
+
+    def __init__(self, parent, app, counts, title):
+        super().__init__(parent, title)
+        b = self.body
+        self.label(b, 'What should go in it?', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(0, 6))
+        texts = {'map': 'Markups on this map', 'block': 'Markups for block %s' % (app.block or '(no block set)'),
+                 'all': 'The whole library'}
+        first = next((k for k in ('map', 'block', 'all') if counts.get(k)), 'all')
+        self.scope = tk.StringVar(value=first)
+        for key in ('map', 'block', 'all'):
+            if key not in counts:
+                continue
+            tk.Radiobutton(b, text='%s   (%d)' % (texts[key], counts[key]), value=key, variable=self.scope,
+                           state='normal' if counts[key] else 'disabled', bg=BG, fg='#3b424a', selectcolor='#ffffff',
+                           activebackground=BG, activeforeground=TEXT, font=(FONT, 10)).pack(anchor='w')
+        names = [d['name'] for d in app.schema.get('databases') or []]
+        self.db = tk.StringVar(value=app.export_db if app.export_db in names else 'All')
+        if names:
+            row = tk.Frame(b, bg=BG)
+            row.pack(anchor='w', pady=(12, 0))
+            self.label(row, 'Database').pack(side='left', padx=(0, 10))
+            ttk.Combobox(row, textvariable=self.db, values=['All'] + names, state='readonly', width=24).pack(side='left')
+        self.app = app
+        self.ok_cancel('Continue')
+        self.bind('<Return>', lambda e: self.ok())
+
+    def ok(self):
+        db = None if self.db.get() == 'All' else self.db.get()
+        self.app.export_db = db
+        self.result = (self.scope.get(), db)
+        self.destroy()
+
+
+class InventoryDialog(Dialog):
+    """Everything in the library, by the PDF it was drawn on (or the file it was imported from)."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent, 'Markup inventory')
+        self.app = app
+        b = self.body
+        top = tk.Frame(b, bg=BG)
+        top.pack(fill='x', pady=(0, 8))
+        self.summary = self.label(top, '', fg=TEXT, font=semi(11))
+        self.summary.pack(side='left')
+        self.group = tk.StringVar(value='Source PDF')
+        box = ttk.Combobox(top, textvariable=self.group, values=('Source PDF', 'Block'), state='readonly', width=14)
+        box.pack(side='right')
+        box.bind('<<ComboboxSelected>>', lambda e: self.fill())
+        self.label(top, 'Group by').pack(side='right', padx=(0, 8))
+        holder = tk.Frame(b, bg=BG)
+        holder.pack(fill='both', expand=True)
+        cols = ('n', 'blocks', 'by', 'first', 'last')
+        self.tree = ttk.Treeview(holder, columns=cols, height=18, selectmode='extended')
+        for key, text, width, anchor in (('#0', 'Source / feature type', 380, 'w'), ('n', 'Markups', 70, 'e'),
+                                         ('blocks', 'Blocks', 150, 'w'), ('by', 'Drawn by', 110, 'w'),
+                                         ('first', 'First', 90, 'w'), ('last', 'Last edited', 90, 'w')):
+            self.tree.heading(key, text=text)
+            self.tree.column(key, width=width, anchor=anchor)
+        sb = ttk.Scrollbar(holder, orient='vertical', command=self.tree.yview)
+        self.tree.config(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.tree.pack(side='left', fill='both', expand=True)
+        self.tree.bind('<<TreeviewSelect>>', lambda e: self.show_selection())
+        self.note = self.label(b, 'Select one or more rows. A source row means everything from it; a row under it '
+                                  'means just that feature type.', fg=MUTED, font=(FONT, 9))
+        self.note.pack(anchor='w', pady=(8, 0))
+        for text, cmd, strong in (('Close', self.cancel, False),
+                                  ('Back up whole library…', self.backup_all, False),
+                                  ('Inventory to CSV…', self.to_csv, False),
+                                  ('Save selected as library…', self.save_selected, False),
+                                  ('Export selected…', self.export_selected, False),
+                                  ('Delete selected…', self.delete_selected, True)):
+            make_button(self.buttons, text, cmd, strong, padx=10).pack(side='right', padx=(6, 0))
+        self.rows = {}
+        self.fill()
+
+    # ----- data
+    def source_of(self, rec):
+        if self.group.get() == 'Block':
+            return (rec.get('values') or {}).get(sch.block_field(self.app.schema)) or '(no block)'
+        return self.app.source_name(rec)
+
+    def fill(self):
+        app = self.app
+        app.flush_view()
+        layers = {l['id']: l['name'] for l in app.schema['layers']}
+        block_field = sch.block_field(app.schema)
+        groups = {}
+        for rec in app.lib.live():
+            groups.setdefault(self.source_of(rec), {}).setdefault(layers.get(rec.get('layer'), '(type removed from the list)'), []).append(rec)
+        self.tree.delete(*self.tree.get_children())
+        self.rows = {}
+
+        def stats(recs):
+            blocks = sorted({(r.get('values') or {}).get(block_field) for r in recs} - {None, ''})
+            by = sorted({r.get('by') for r in recs} - {None, ''})
+            first = min((str(r.get('created', ''))[:10] for r in recs), default='')
+            last = max((str(r.get('modified', ''))[:10] for r in recs), default='')
+            shown = ', '.join(blocks[:4]) + (' +%d' % (len(blocks) - 4) if len(blocks) > 4 else '')
+            return (len(recs), shown, ', '.join(by[:2]), first, last)
+        total = 0
+        for k, (src, types) in enumerate(sorted(groups.items(), key=lambda kv: kv[0].lower())):
+            everything = [r for recs in types.values() for r in recs]
+            top = self.tree.insert('', 'end', iid='g%d' % k, text=' ' + src, values=stats(everything), open=False)
+            self.rows[top] = [r['id'] for r in everything]
+            total += len(everything)
+            for m, (tname, recs) in enumerate(sorted(types.items())):
+                child = self.tree.insert(top, 'end', iid='g%d_%d' % (k, m), text=tname, values=stats(recs))
+                self.rows[child] = [r['id'] for r in recs]
+        self.summary.config(text='%s  -  %d markup%s from %d %s' % (
+            app.lib.data.get('name') or 'Library', total, '' if total == 1 else 's', len(groups),
+            ('block' if self.group.get() == 'Block' else 'source') + ('' if len(groups) == 1 else 's')))
+        self.note.config(text='Library file: %s' % app.lib.path)
+
+    def selected_ids(self):
+        ids, seen = [], set()
+        for iid in self.tree.selection():
+            for fid in self.rows.get(iid, []):
+                if fid not in seen:
+                    seen.add(fid)
+                    ids.append(fid)
+        return ids
+
+    def selected_name(self):
+        sel = self.tree.selection()
+        if len(sel) == 1:
+            top = sel[0].split('_')[0]
+            text = self.tree.item(top, 'text').strip()
+            return re.sub(r'[^A-Za-z0-9 _.-]+', '_', os.path.splitext(text)[0]).strip() or 'selection'
+        return 'selection'
+
+    def show_selection(self):
+        n = len(self.selected_ids())
+        self.note.config(text='%d markup%s selected.' % (n, '' if n == 1 else 's') if n else
+                         'Library file: %s' % self.app.lib.path)
+
+    def need_selection(self):
+        ids = self.selected_ids()
+        if not ids:
+            messagebox.showinfo(APP, 'Select one or more rows first.', parent=self)
+        return ids
+
+    # ----- actions
+    def delete_selected(self):
+        ids = self.need_selection()
+        if not ids:
+            return
+        names = [self.tree.item(i, 'text').strip() for i in self.tree.selection()][:6]
+        if not messagebox.askyesno(APP, 'Delete %d markup%s from the library?\n\n%s\n\nThey disappear from every map. '
+                                   'A backup of the library as it is now is kept first, so this can be undone with '
+                                   'File > Library > Restore from a backup.' % (
+                                       len(ids), '' if len(ids) == 1 else 's', '\n'.join(names)), parent=self):
+            return
+        app = self.app
+        app.save()
+        app.lib._last_backup = 0        # force a backup copy of the library as it stands
+        app.lib.dirty = True
+        if not app.save(announce=True):
+            return
+        for fid in ids:
+            app.lib.delete(fid)
+        app.features = [f for f in app.features if f['id'] not in set(ids)]
+        for fid in ids:
+            app.view_sig.pop(fid, None)
+            app.view_pts.pop(fid, None)
+        app.selected = None
+        app.undo_stack, app.redo_stack = [], []
+        app.save()
+        app.update_counts()
+        app.redraw()
+        self.fill()
+
+    def export_selected(self):
+        ids = self.need_selection()
+        if not ids:
+            return
+        feats, kept, loose = self.app.records_to_features(ids)
+        if not feats:
+            messagebox.showinfo(APP, 'None of those markups are georeferenced, so there is nothing to export.', parent=self)
+            return
+        what = 'inventory selection: ' + ', '.join(self.tree.item(i, 'text').strip() for i in self.tree.selection())[:300]
+        self.app.write_zip(feats, kept, loose, self.selected_name(), what, self.app.export_db, parent=self)
+
+    def save_selected(self):
+        ids = self.need_selection()
+        if not ids:
+            return
+        path = filedialog.asksaveasfilename(parent=self, initialdir=self.app.start_dir(), defaultextension=library.EXT,
+                                            initialfile=self.selected_name() + library.EXT,
+                                            filetypes=[('Glyph library', '*' + library.EXT)])
+        if not path:
+            return
+        if os.path.abspath(path) == os.path.abspath(self.app.lib.path):
+            messagebox.showwarning(APP, 'Pick a different name: that is the library you are working in.', parent=self)
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write(self.app.lib.subset(ids, os.path.splitext(os.path.basename(path))[0]).to_text())
+        except OSError as exc:
+            messagebox.showerror(APP, 'Could not write that file.\n\n%s' % exc, parent=self)
+            return
+        self.note.config(text='Saved %d markups to %s' % (len(ids), path))
+
+    def backup_all(self):
+        app = self.app
+        if not app.save(announce=True):
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, initialdir=app.start_dir(), defaultextension=library.EXT,
+            initialfile='%s backup %s%s' % (app.lib.data.get('name') or 'Glyph Library',
+                                           datetime.date.today().strftime('%Y-%m-%d'), library.EXT),
+            filetypes=[('Glyph library', '*' + library.EXT)])
+        if not path or os.path.abspath(path) == os.path.abspath(app.lib.path):
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write(app.lib.to_text())
+            library._read_file(path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(APP, 'The backup could not be written.\n\n%s' % exc, parent=self)
+            return
+        self.note.config(text='Backed up %d markups to %s' % (len(app.lib.live()), path))
+
+    def to_csv(self):
+        app = self.app
+        path = filedialog.asksaveasfilename(parent=self, initialdir=app.start_dir(), defaultextension='.csv',
+                                            initialfile='%s inventory.csv' % (app.lib.data.get('name') or 'Glyph'),
+                                            filetypes=[('CSV file', '*.csv')])
+        if not path:
+            return
+        layers = {l['id']: l for l in app.schema['layers']}
+        pf = [p['name'] for p in app.schema['project_fields']]
+        try:
+            with open(path, 'w', newline='', encoding='utf-8-sig') as handle:
+                w = csv.writer(handle)
+                w.writerow(['Source', 'Feature type', 'Group'] + pf + ['Attributes', 'Longitude', 'Latitude',
+                           'Georeferenced', 'This map only', 'Drawn by', 'Created', 'Last edited', 'Markup id'])
+                for rec in sorted(app.lib.live(), key=lambda r: (app.source_name(r).lower(), str(r.get('created')))):
+                    lyr = layers.get(rec.get('layer'))
+                    geo_ok = rec.get('space') == 'geo'
+                    xs = [p[0] for p in rec.get('pts') or [[0, 0]]]
+                    ys = [p[1] for p in rec.get('pts') or [[0, 0]]]
+                    vals = rec.get('values') or {}
+                    w.writerow([app.source_name(rec), lyr['name'] if lyr else '', sch.group_of(lyr) if lyr else ''] +
+                               [vals.get(k, '') for k in pf] +
+                               ['; '.join('%s=%s' % kv for kv in (rec.get('attrs') or {}).items() if kv[1] != ''),
+                                '%.7f' % (sum(xs) / len(xs)) if geo_ok else '', '%.7f' % (sum(ys) / len(ys)) if geo_ok else '',
+                                'yes' if geo_ok else 'no', 'yes' if rec.get('only') else '', rec.get('by', ''),
+                                rec.get('created', ''), rec.get('modified', ''), rec['id']])
+        except OSError as exc:
+            messagebox.showerror(APP, 'Could not write that file.\n\n%s' % exc, parent=self)
+            return
+        self.note.config(text='Inventory written to %s' % path)
+
+
+class GcpDialog(Dialog):
+    def __init__(self, parent, zone, zone_locked):
+        super().__init__(parent, 'Control point')
+        self.e = tk.StringVar()
+        self.n = tk.StringVar()
+        self.zone = tk.StringVar(value=str(zone))
+        b = self.body
+        self.label(b, 'NAD83 UTM coordinates of the spot you clicked').grid(
+            row=0, column=0, columnspan=2, sticky='w', pady=(0, 8))
+        self.label(b, 'UTM zone').grid(row=1, column=0, sticky='w', pady=4, padx=(0, 12))
+        ttk.Combobox(b, textvariable=self.zone, values=[str(z) for z in range(7, 23)], width=6,
+                     state='disabled' if zone_locked else 'readonly').grid(row=1, column=1, sticky='w')
+        self.label(b, 'Easting (m)').grid(row=2, column=0, sticky='w', pady=4, padx=(0, 12))
+        self.first = self.entry(b, self.e, 18)
+        self.first.grid(row=2, column=1, sticky='w', ipady=3)
+        self.label(b, 'Northing (m)').grid(row=3, column=0, sticky='w', pady=4)
+        self.entry(b, self.n, 18).grid(row=3, column=1, sticky='w', ipady=3)
+        self.err = self.label(b, '', fg='#b3261e')
+        self.err.grid(row=4, column=0, columnspan=2, sticky='w')
+        self.ok_cancel()
+        self.bind('<Return>', lambda ev: self.ok())
+
+    def ok(self):
+        e, n = export._number(self.e.get()), export._number(self.n.get())
+        if e is None or n is None or not (100000 <= e <= 900000) or not (0 < n < 10000000):
+            self.err.config(text='Enter a valid UTM easting and northing in metres.')
+            return
+        self.result = (e, n, int(self.zone.get()))
+        self.destroy()
+
+
+# ==========================================================================
+# Main application
+# ==========================================================================
+class Glyph:
+    def __init__(self, root):
+        self.root = root
+        root.title(APP)
+        set_icon(root)
+        try:
+            root.iconbitmap(default=resource('glyph.ico'))
+        except tk.TclError:
+            pass
+        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
+        self.settings_path = os.path.join(base, 'ATLAS Projects', 'Glyph', 'settings.json')
+        self.old_settings_path = os.path.join(base, 'ATLAS Projects', 'Glyph Plan', 'settings.json')
+        self.settings = self.read_settings()
+        root.geometry(self.settings.get('geometry', '1320x860'))
+        root.minsize(960, 600)
+        root.configure(bg=BG)
+        root.protocol('WM_DELETE_WINDOW', self.close_app)
+
+        # document state
+        self.doc = None
+        self.pdf_path = None
+        self.page_index = 0
+        self.dlist = None
+        self.pdf_georefs = {}
+        # library state: every markup lives in the library, in real-world coordinates
+        self.lib = None
+        self.fp = None              # fingerprint of the open PDF
+        self.dirty = False
+        self.pvals = {}             # job values stamped on new markups: block, licence, CP...
+        self.zone = None
+        self.gcps = {}              # page -> [[px, py, E, N], ...]
+        self.features = []          # working copies, in page coordinates, of what shows on this page
+        self.view_sig = {}          # id -> signature when loaded, to spot edits
+        self.view_pts = {}
+        self.view_force = False     # georeferencing changed: re-project everything on this page
+        self.view_filter = 'all'    # all / map / block
+        self.hidden = set(self.settings.get('hidden') or [])
+        self.save_job = None
+        self.open_library(self.settings.get('library') or self.default_library_path(), startup=True)
+        self.undo_stack, self.redo_stack = [], []
+        # view state
+        self.scale = 1.0
+        self.ox = self.oy = 0.0
+        self.base_cache = None      # (PIL image, clip rect tuple, scale)
+        self.base_photo = None
+        self.frame = None
+        self.sharp_job = None
+        # interaction state
+        self.mode = 'pan'
+        self.layer_id = None
+        self.draft = None           # list of page points while drawing
+        self.press = None
+        self.pan_from = None
+        self.selected = None
+        self.drag_vertex = None
+        self.space = False
+        self.mouse = (0, 0)
+        self.snap_on = tk.BooleanVar(value=bool(self.settings.get('snap', True)))
+        self.last_values = {}
+        self.swatches = {}
+        self.group_open = {}
+        self.autosave_job = None
+        self.pending_update = None      # (installer, sha256, version) once downloaded and verified
+        self.relaunch = False
+        self.updating = False
+        self.update_declined = set()    # not asked about again until Glyph is restarted
+
+        self.build_ui()
+        self.refresh_attr_pane(force=True)
+        self.refresh_palette()
+        self.set_mode('pan')
+        self.update_title()
+        root.after_idle(self.restore_window_state)
+        root.after(200, self.load_arg)
+        root.after(2500, lambda: self.auto_check(launching=True))
+        if self.lib_note:
+            root.after(600, lambda: messagebox.showwarning(APP, self.lib_note, parent=self.root))
+
+    @property
+    def block(self):
+        return self.pvals.get(sch.block_field(self.schema), '')
+
+    @property
+    def schema(self):
+        return self.lib.schema
+
+    @schema.setter
+    def schema(self, value):
+        self.lib.schema = value
+
+    @property
+    def export_db(self):
+        return self.lib.data.get('export_db')
+
+    @export_db.setter
+    def export_db(self, value):
+        if self.lib.data.get('export_db') != value:
+            self.lib.data['export_db'] = value
+            self.lib.dirty = True
+
+    # ------------------------------------------------------------------ UI
+    def build_ui(self):
+        root = self.root
+        style = ttk.Style()
+        try:
+            style.theme_use('clam')
+        except tk.TclError:
+            pass
+        style.configure('Treeview', background=PANEL2, fieldbackground=PANEL2, foreground=TEXT,
+                        borderwidth=0, rowheight=24, font=(FONT, 9), indent=10)
+        style.configure('Contents.Treeview', background=PANEL2, fieldbackground=PANEL2, foreground=TEXT,
+                        borderwidth=0, rowheight=26, font=(FONT, 9), indent=10)
+        style.layout('Contents.Treeview', [('Treeview.treearea', {'sticky': 'nswe'})])
+        style.configure('Treeview.Heading', background=PANEL, foreground='#3b424a', relief='flat',
+                        font=semi(9), padding=(6, 4))
+        style.map('Treeview.Heading', background=[('active', BTN)])
+        style.map('Treeview', background=[('selected', BTN_ON)], foreground=[('selected', TEXT)])
+        style.map('Contents.Treeview', background=[('selected', BTN_ON)], foreground=[('selected', TEXT)])
+        style.configure('Vertical.TScrollbar', background='#c9ced4', troughcolor='#f3f4f6', bordercolor='#f3f4f6',
+                        arrowcolor='#5b6470', lightcolor='#c9ced4', darkcolor='#c9ced4', relief='flat')
+        style.map('Vertical.TScrollbar', background=[('active', '#aeb5bd')])
+        style.configure('TCombobox', fieldbackground='#ffffff', background='#ffffff', foreground=TEXT,
+                        arrowcolor='#3b424a', bordercolor='#c4c9cf', lightcolor='#ffffff', darkcolor='#ffffff',
+                        padding=(4, 3))
+        style.map('TCombobox', fieldbackground=[('readonly', '#ffffff'), ('disabled', '#eef0f2')],
+                  foreground=[('readonly', TEXT), ('disabled', '#9aa1a9')],
+                  bordercolor=[('focus', ACCENT)],
+                  selectbackground=[('readonly', '#ffffff')], selectforeground=[('readonly', TEXT)])
+        root.option_add('*TCombobox*Listbox.background', '#ffffff')
+        root.option_add('*TCombobox*Listbox.foreground', TEXT)
+        root.option_add('*TCombobox*Listbox.selectBackground', BTN_ON)
+        root.option_add('*TCombobox*Listbox.selectForeground', TEXT)
+        root.option_add('*TCombobox*Listbox.font', (FONT, 9))
+
+        menu = tk.Menu(root)
+        m = tk.Menu(menu, tearoff=0)
+        m.add_command(label='Open PDF…', accelerator='Ctrl+O', command=self.open_pdf_dialog)
+        m.add_command(label='Save', accelerator='Ctrl+S', command=lambda: self.save(announce=True))
+        m.add_separator()
+        imp = tk.Menu(m, tearoff=0)
+        imp.add_command(label='Shapefile…', command=self.import_shapefile)
+        imp.add_command(label='KML / KMZ…', command=self.import_kml)
+        imp.add_command(label='Glyph library (merge)…', command=self.import_library)
+        imp.add_command(label='Old Glyph Plan project (.gplan)…', command=self.import_project_dialog)
+        m.add_cascade(label='Import', menu=imp)
+        exp = tk.Menu(m, tearoff=0)
+        exp.add_command(label='Share export (ZIP)…', accelerator='Ctrl+E', command=self.share_zip)
+        exp.add_command(label='KMZ only…', command=self.export_kmz)
+        m.add_cascade(label='Export', menu=exp)
+        m.add_separator()
+        libm = tk.Menu(m, tearoff=0)
+        libm.add_command(label='Markup inventory…', accelerator='Ctrl+I', command=self.show_inventory)
+        libm.add_separator()
+        libm.add_command(label='Open another library…', command=self.switch_library)
+        libm.add_command(label='New library…', command=self.new_library)
+        libm.add_command(label='Show library folder', command=lambda: self.reveal(self.lib.path))
+        libm.add_command(label='Restore from a backup…', command=self.restore_backup)
+        m.add_cascade(label='Library', menu=libm)
+        m.add_separator()
+        m.add_command(label='Exit', command=self.close_app)
+        menu.add_cascade(label='File', menu=m)
+        m = tk.Menu(menu, tearoff=0)
+        m.add_command(label='Undo', accelerator='Ctrl+Z', command=self.undo)
+        m.add_command(label='Redo', accelerator='Ctrl+Y', command=self.redo)
+        m.add_separator()
+        m.add_command(label='Edit attributes', accelerator='Enter', command=self.edit_selected)
+        m.add_command(label='Delete feature', accelerator='Del', command=self.delete_selected)
+        m.add_separator()
+        m.add_command(label='Keep on this map only (toggle)', accelerator='M', command=self.toggle_map_only)
+        m.add_separator()
+        m.add_checkbutton(label='Snap to existing vertices', variable=self.snap_on)
+        menu.add_cascade(label='Edit', menu=m)
+        m = tk.Menu(menu, tearoff=0)
+        m.add_command(label='Feature list…', command=self.edit_feature_list)
+        m.add_command(label='Map settings (block, licence, UTM zone)…', command=self.project_settings)
+        m.add_separator()
+        m.add_command(label='Preferences…', command=self.preferences)
+        menu.add_cascade(label='Setup', menu=m)
+        m = tk.Menu(menu, tearoff=0)
+        m.add_command(label='How to use', accelerator='F1', command=self.show_help)
+        m.add_command(label='Check for updates', command=lambda: self.check_updates(silent=False))
+        m.add_command(label='About', command=self.show_about)
+        menu.add_cascade(label='Help', menu=m)
+        root.config(menu=menu)
+
+        # ---- ribbon: a strip of tabs over a band of grouped, icon-topped commands
+        ribbon = tk.Frame(root, bg=PANEL2)
+        ribbon.pack(fill='x')
+        tabbar = tk.Frame(ribbon, bg=PANEL2)
+        tabbar.pack(fill='x')
+        self.logo_small = self.logo(22)
+        tk.Label(tabbar, image=self.logo_small, text=' Glyph', compound='left', bg=PANEL2, fg=TEXT, font=semi(12),
+                 padx=14, pady=4).pack(side='left')
+        self.update_note = tk.Label(tabbar, bg=BTN_ON, fg=ACCENT, font=semi(9), padx=12, pady=4, cursor='hand2')
+        self.update_note.bind('<Button-1>', lambda e: self.on_update_note())
+        tk.Frame(ribbon, bg=LINE, height=1).pack(fill='x')
+        self.tab_body = tk.Frame(ribbon, bg=PANEL, height=92)
+        self.tab_body.pack(fill='x')
+        self.tab_body.pack_propagate(False)
+        tk.Frame(ribbon, bg=LINE, height=1).pack(fill='x')
+        self.tabs, self.tab_buttons, self.tab_lines, self.tab = {}, {}, {}, None
+        self.icon_refs = []
+
+        def add_tab(name):
+            frame = tk.Frame(self.tab_body, bg=PANEL)
+            self.tabs[name] = frame
+            holder = tk.Frame(tabbar, bg=PANEL2)
+            holder.pack(side='left', padx=2)
+            lab = tk.Label(holder, text=name, bg=PANEL2, fg=TEXT, font=(FONT, 10), padx=14, pady=5, cursor='hand2')
+            lab.pack()
+            line = tk.Frame(holder, bg=PANEL2, height=3)
+            line.pack(fill='x')
+            lab.bind('<Button-1>', lambda e, n=name: self.show_tab(n))
+            lab.bind('<Enter>', lambda e, n=name: self.tab != n and lab.config(fg=ACCENT))
+            lab.bind('<Leave>', lambda e, n=name: self.tab != n and lab.config(fg=TEXT))
+            self.tab_buttons[name], self.tab_lines[name] = lab, line
+            return frame
+
+        def group(tab, title):
+            outer = tk.Frame(tab, bg=PANEL)
+            outer.pack(side='left', fill='y')
+            row = tk.Frame(outer, bg=PANEL)
+            row.pack(side='top', fill='both', expand=True, padx=5, pady=(5, 0))
+            tk.Label(outer, text=title, bg=PANEL, fg='#7a838e', font=(FONT, 8)).pack(side='bottom', pady=(0, 3))
+            tk.Frame(tab, bg=LINE, width=1).pack(side='left', fill='y', pady=7)
+            return row
+
+        def rbtn(parent, icon, label, action, emphasis=False):
+            img = ImageTk.PhotoImage(icons.icon(icon, 28))
+            self.icon_refs.append(img)
+            b = tk.Button(parent, image=img, text=label, compound='top', command=action, bg=PANEL, fg=TEXT,
+                          activebackground='#c9dff5', activeforeground=TEXT, relief='flat', bd=0,
+                          padx=9, pady=4, font=semi(9) if emphasis else (FONT, 9), cursor='hand2',
+                          highlightthickness=1, highlightbackground=PANEL, highlightcolor=PANEL)
+            b.pack(side='left', padx=1, fill='y')
+
+            def enter(e):
+                if b.cget('bg') == PANEL:
+                    b.config(bg=BTN_HOVER, highlightbackground='#9cc6ee')
+
+            def leave(e):
+                if b.cget('bg') == BTN_HOVER:
+                    b.config(bg=PANEL, highlightbackground=PANEL)
+            b.bind('<Enter>', enter)
+            b.bind('<Leave>', leave)
+            return b
+
+        t = add_tab('Map')
+        g = group(t, 'Document')
+        rbtn(g, 'open', 'Open PDF', self.open_pdf_dialog, True)
+        rbtn(g, 'import', 'Import', self.import_menu)
+        g = group(t, 'Navigate')
+        self.pan_btn = rbtn(g, 'explore', 'Explore', lambda: self.set_mode('pan'))
+        rbtn(g, 'zoom_in', 'Zoom In', lambda: self.zoom_by(1.25))
+        rbtn(g, 'zoom_out', 'Zoom Out', lambda: self.zoom_by(1 / 1.25))
+        rbtn(g, 'full', 'Full Page', self.fit_page)
+        rbtn(g, 'width', 'Fit Width', self.fit_width)
+        self.page_frame = tk.Frame(g, bg=PANEL)
+        for name, step in (('back', -1), ('fwd', 1)):
+            img = ImageTk.PhotoImage(icons.icon(name, 18))
+            self.icon_refs.append(img)
+            b = tk.Button(self.page_frame, image=img, command=lambda s=step: self.go_page(s), bg=PANEL,
+                          activebackground='#c9dff5', relief='flat', bd=0, padx=6, pady=6, cursor='hand2')
+            if step == 1:
+                self.page_label = tk.Label(self.page_frame, text='', bg=PANEL, fg=TEXT, font=(FONT, 9), width=7)
+                self.page_label.pack(side='left')
+            b.pack(side='left')
+        g = group(t, 'Inquiry')
+        self.text_btn = rbtn(g, 'text', 'Copy Text', lambda: self.set_mode('text'))
+        g = group(t, 'Map')
+        rbtn(g, 'gear', 'Map Settings', self.project_settings)
+
+        t = add_tab('Edit')
+        g = group(t, 'Selection')
+        self.select_btn = rbtn(g, 'select', 'Select', lambda: self.set_mode('select'))
+        rbtn(g, 'clear', 'Clear', self.clear_selection)
+        g = group(t, 'Features')
+        rbtn(g, 'create', 'Create', self.focus_contents)
+        rbtn(g, 'modify', 'Modify', lambda: self.set_mode('select'))
+        rbtn(g, 'table', 'Attributes', self.toggle_attr_pane)
+        rbtn(g, 'trash', 'Delete', self.delete_selected)
+        g = group(t, 'Undo')
+        rbtn(g, 'undo', 'Undo', self.undo)
+        rbtn(g, 'redo', 'Redo', self.redo)
+        g = group(t, 'Options')
+        self.snap_btn = rbtn(g, 'snap', 'Snapping', self.toggle_snap)
+        rbtn(g, 'pin', 'This Map Only', self.toggle_map_only)
+
+        t = add_tab('Share')
+        g = group(t, 'Export')
+        rbtn(g, 'share', 'Share Export', self.share_zip, True)
+        rbtn(g, 'globe', 'KMZ', self.export_kmz)
+        g = group(t, 'Library')
+        rbtn(g, 'list', 'Inventory', self.show_inventory)
+        rbtn(g, 'restore', 'Restore Backup', self.restore_backup)
+        rbtn(g, 'library', 'Open Library', self.switch_library)
+
+        t = add_tab('Setup')
+        g = group(t, 'Feature list')
+        rbtn(g, 'layers', 'Feature List', self.edit_feature_list)
+        g = group(t, 'Program')
+        rbtn(g, 'gear', 'Preferences', self.preferences)
+        rbtn(g, 'update', 'Updates', lambda: self.check_updates(silent=False))
+        rbtn(g, 'help', 'How To Use', self.show_help)
+        self.show_tab('Map')
+        self.snap_btn.config(bg=BTN_ON if self.snap_on.get() else PANEL)
+
+        # ---- status bar
+        tk.Frame(root, bg=LINE, height=1).pack(side='bottom', fill='x')
+        bar = tk.Frame(root, bg=PANEL)
+        bar.pack(side='bottom', fill='x')
+        tk.Frame(root, bg=LINE, height=1).pack(side='bottom', fill='x')
+        self.coords = tk.Label(bar, text='', bg=PANEL, fg=TEXT, font=(FONT, 9), padx=12)
+        self.coords.pack(side='right')
+        self.zoom_label = tk.Label(bar, text='100%', width=6, bg=PANEL, fg=MUTED, font=(FONT, 9))
+        self.zoom_label.pack(side='right')
+        self.status = tk.Label(bar, text='', bg=PANEL, fg=MUTED, anchor='w', pady=5, padx=10, font=(FONT, 9))
+        self.status.pack(side='left', fill='x', expand=True)
+        self.warn_label = tk.Label(root, text='', bg=WARN, fg='#5c4500', anchor='w', padx=12, pady=6, font=(FONT, 9))
+
+        self.main = tk.Frame(root, bg=LINE)
+        self.main.pack(fill='both', expand=True)
+        side = tk.Frame(self.main, bg=PANEL2, width=320)
+        side.pack(side='left', fill='y', padx=(0, 1))
+        side.pack_propagate(False)
+        tk.Label(side, text='Contents', bg=PANEL2, fg=TEXT, font=semi(11),
+                 anchor='w', padx=12, pady=8).pack(fill='x')
+        tk.Frame(side, bg=LINE, height=1).pack(fill='x')
+        self.block_label = tk.Label(side, text='', bg=PANEL2, fg=ACCENT, font=(FONT, 9), anchor='w',
+                                    padx=12, cursor='hand2')
+        self.block_label.pack(fill='x', pady=(8, 6))
+        self.block_label.bind('<Button-1>', lambda e: self.project_settings())
+        holder = tk.Frame(side, bg=PANEL2)
+        holder.pack(fill='both', expand=True)
+        self.filter_var = tk.StringVar()
+        self.filter_box = ttk.Combobox(side, textvariable=self.filter_var, state='readonly', values=list(FILTERS.values()))
+        self.filter_box.pack(fill='x', padx=10, pady=(0, 8), before=holder)
+        self.filter_box.bind('<<ComboboxSelected>>', lambda e: self.set_filter())
+        self.filter_var.set(FILTERS['all'])
+        self.palette = ttk.Treeview(holder, columns=('n',), show='tree', selectmode='browse', style='Contents.Treeview')
+        self.palette.column('#0', width=260)
+        self.palette.column('n', width=34, anchor='e')
+        self.palette.bind('<Button-1>', self.on_palette_click, add='+')
+        psb = ttk.Scrollbar(holder, orient='vertical', command=self.palette.yview)
+        self.palette.config(yscrollcommand=psb.set)
+        psb.pack(side='right', fill='y')
+        self.palette.pack(side='left', fill='both', expand=True)
+        self.palette.bind('<<TreeviewSelect>>', self.on_palette_select)
+        tk.Frame(side, bg=LINE, height=1).pack(fill='x')
+        tk.Label(side, text='Click a name to draw that feature.\nClick its checkbox to turn it off or on.', bg=PANEL2, fg=MUTED, justify='left',
+                 font=(FONT, 9), anchor='w', padx=12, pady=8).pack(fill='x')
+
+        # ---- attributes pane, docked on the right
+        self.attr_pane = tk.Frame(self.main, bg=PANEL2, width=300)
+        self.attr_pane.pack(side='right', fill='y', padx=(1, 0))
+        self.attr_pane.pack_propagate(False)
+        tk.Label(self.attr_pane, text='Attributes', bg=PANEL2, fg=TEXT, font=semi(11),
+                 anchor='w', padx=12, pady=8).pack(fill='x')
+        tk.Frame(self.attr_pane, bg=LINE, height=1).pack(fill='x')
+        self.attr_body = tk.Frame(self.attr_pane, bg=PANEL2)
+        self.attr_body.pack(fill='both', expand=True)
+        self.attr_for = None
+        self.attr_vars = {}
+        self.attr_info = None
+        self.move_from = None
+
+        self.canvas = tk.Canvas(self.main, bg=CANVAS, highlightthickness=0, cursor='fleur')
+        self.canvas.pack(side='left', fill='both', expand=True)
+        c = self.canvas
+        c.bind('<Configure>', self.on_resize)
+        c.bind('<MouseWheel>', self.on_wheel)
+        c.bind('<Button-4>', lambda e: self.zoom_by(1.15, e.x, e.y))
+        c.bind('<Button-5>', lambda e: self.zoom_by(1 / 1.15, e.x, e.y))
+        c.bind('<ButtonPress-1>', self.on_press)
+        c.bind('<B1-Motion>', self.on_drag)
+        c.bind('<ButtonRelease-1>', self.on_release)
+        c.bind('<Double-Button-1>', self.on_double)
+        c.bind('<Motion>', self.on_motion)
+        c.bind('<ButtonPress-2>', self.on_pan_start)
+        c.bind('<B2-Motion>', self.on_pan_move)
+        c.bind('<ButtonRelease-2>', self.on_pan_end)
+        c.bind('<ButtonPress-3>', self.on_right)
+        c.bind('<Leave>', lambda e: self.coords.config(text=''))
+        root.bind('<Control-o>', lambda e: self.open_pdf_dialog())
+        root.bind('<Control-s>', lambda e: self.save(announce=True))
+        root.bind('<Control-i>', lambda e: self.show_inventory())
+        root.bind('<Key-m>', lambda e: None if self.typing() else self.toggle_map_only())
+        root.bind('<Prior>', lambda e: self.go_page(-1))
+        root.bind('<Next>', lambda e: self.go_page(1))
+        root.bind('<Control-e>', lambda e: self.share_zip())
+        root.bind('<Control-z>', lambda e: None if self.typing() else self.undo())
+        root.bind('<Control-y>', lambda e: None if self.typing() else self.redo())
+        root.bind('<Escape>', lambda e: self.on_escape())
+        root.bind('<Return>', lambda e: None if self.typing() else self.on_enter())
+        root.bind('<BackSpace>', lambda e: None if self.typing() else self.on_backspace())
+        root.bind('<Delete>', lambda e: None if self.typing() else self.delete_selected())
+        root.bind('<F1>', lambda e: self.show_help())
+        root.bind('<KeyPress-space>', lambda e: None if self.typing() else self.set_space(True))
+        root.bind('<KeyRelease-space>', lambda e: self.set_space(False))
+
+    # ------------------------------------------------------- ribbon / panes
+    def typing(self):
+        """True while the keyboard belongs to a text box, so map shortcuts must stay out of the way."""
+        try:
+            w = self.root.focus_get()
+        except (KeyError, tk.TclError):
+            return False
+        return isinstance(w, (tk.Entry, ttk.Combobox, tk.Text, ttk.Entry))
+
+    def logo(self, px):
+        """The application icon as a Tk image (None if the icon file is missing)."""
+        try:
+            img = Image.open(resource('glyph.png')).convert('RGBA').resize((px, px), Image.Resampling.LANCZOS)
+            return ImageTk.PhotoImage(img)
+        except Exception:
+            return None
+
+    def show_tab(self, name):
+        if self.tab == name:
+            return
+        for n, frame in self.tabs.items():
+            frame.pack_forget()
+            self.tab_buttons[n].config(fg=TEXT, font=(FONT, 10))
+            self.tab_lines[n].config(bg=PANEL2)
+        self.tabs[name].pack(fill='both', expand=True)
+        self.tab_buttons[name].config(fg=ACCENT, font=semi(10))
+        self.tab_lines[name].config(bg=ACCENT)
+        self.tab = name
+
+    def clear_selection(self):
+        self.selected = None
+        self.redraw()
+
+    def focus_contents(self):
+        self.set_status('Create: click a feature type in the Contents pane, then draw it on the map.')
+        self.palette.focus_set()
+
+    def toggle_snap(self):
+        self.snap_on.set(not self.snap_on.get())
+        self.snap_btn.config(bg=BTN_ON if self.snap_on.get() else PANEL)
+        self.settings['snap'] = bool(self.snap_on.get())
+        self.set_status('Snapping to existing vertices is %s.' % ('on' if self.snap_on.get() else 'off'))
+
+    def toggle_attr_pane(self):
+        if self.attr_pane.winfo_ismapped():
+            self.attr_pane.pack_forget()
+        else:
+            self.attr_pane.pack(side='right', fill='y', padx=(1, 0), before=self.canvas)
+            if self.mode != 'select':
+                self.set_mode('select')
+
+    def refresh_attr_pane(self, force=False):
+        """Show the selected markup in the Attributes pane. Rebuilt only when the selection changes."""
+        f = self.selected_feature() if self.mode == 'select' else None
+        key = (f['id'], f['layer']) if f else None
+        if key == self.attr_for and not force:
+            self.update_attr_info(f)
+            return
+        self.attr_for = key
+        for w in self.attr_body.winfo_children():
+            w.destroy()
+        self.attr_vars, self.attr_info = {}, None
+        b = self.attr_body
+        if not f:
+            tk.Label(b, text='Nothing selected.\n\nChoose Select on the Edit tab and click a\nmarkup to change it here.\n\n'
+                             'Drag a markup to move it; drag its\nsquares to reshape it.',
+                     bg=PANEL2, fg=MUTED, font=(FONT, 9), justify='left', anchor='nw', padx=12).pack(fill='x')
+            return
+        lyr = self.layer(f['layer'])
+
+        def heading(text):
+            tk.Label(b, text=text, bg=PANEL2, fg='#5b6470', font=semi(9), anchor='w',
+                     padx=12).pack(fill='x', pady=(10, 2))
+
+        def row(label):
+            tk.Label(b, text=label, bg=PANEL2, fg='#3b424a', font=(FONT, 9), anchor='w', padx=12).pack(fill='x')
+
+        def entry(var, choices=None, readonly=False):
+            if choices is not None:
+                w = ttk.Combobox(b, textvariable=var, values=choices, state='readonly' if readonly else 'normal',
+                                 font=(FONT, 10))
+                w.bind('<<ComboboxSelected>>', lambda e: self.apply_attr_pane())
+            else:
+                w = tk.Entry(b, textvariable=var, bg='#ffffff', fg=TEXT, insertbackground=TEXT, relief='flat',
+                             font=(FONT, 10), highlightthickness=1, highlightbackground='#c4c9cf',
+                             highlightcolor=ACCENT)
+            w.pack(fill='x', padx=12, pady=(1, 5), ipady=2)
+            w.bind('<Return>', lambda e: (self.apply_attr_pane(), self.canvas.focus_set()))
+            w.bind('<FocusOut>', lambda e: self.apply_attr_pane())
+            return w
+
+        heading('FEATURE TYPE')
+        same = [l['name'] for l in self.schema['layers'] if l['geometry'] == lyr['geometry']]
+        self.attr_vars['__type'] = tk.StringVar(value=lyr['name'])
+        entry(self.attr_vars['__type'], same, readonly=True)
+        if lyr['fields']:
+            heading('ATTRIBUTES')
+        self.attr_shown = {}
+        for fld in lyr['fields']:
+            row(fld.get('label') or fld['name'])
+            current = str(f['attrs'].get(fld['name'], ''))
+            if fld['choices']:
+                labels = fld.get('labels') or {}
+                shown = {('%s  -  %s' % (c, labels[c]) if labels.get(c) else c): c for c in fld['choices']}
+                self.attr_shown[fld['name']] = shown
+                var = tk.StringVar(value=next((k for k, v in shown.items() if v == current), current))
+                entry(var, list(shown), readonly=True)
+            else:
+                var = tk.StringVar(value=current)
+                entry(var)
+            self.attr_vars[fld['name']] = var
+        details = bool(self.settings.get('pane_details'))
+        if not lyr['fields'] and not details:
+            tk.Label(b, text='Nothing to fill in for this feature.', bg=PANEL2, fg=MUTED, font=(FONT, 9),
+                     anchor='w', padx=12).pack(fill='x', pady=(8, 0))
+        if details:
+            # the office view: job values, map-only switch, where it came from
+            heading('JOB')
+            for item in self.schema['project_fields']:
+                row(item['label'])
+                var = tk.StringVar(value=(f.get('values') or {}).get(item['name'], ''))
+                entry(var, item['choices'] or None)
+                self.attr_vars['__job_' + item['name']] = var
+            self.attr_vars['__only'] = tk.BooleanVar(value=bool(f.get('only')))
+            tk.Checkbutton(b, text='Show on this map only', variable=self.attr_vars['__only'],
+                           command=self.apply_attr_pane, bg=PANEL2, fg='#3b424a', selectcolor='#ffffff',
+                           activebackground=PANEL2, activeforeground=TEXT, font=(FONT, 9)).pack(anchor='w', padx=8, pady=(4, 0))
+            heading('GEOMETRY')
+        self.attr_info = tk.Label(b, text='', bg=PANEL2, fg=MUTED if not details else '#3b424a', font=(FONT, 9),
+                                  justify='left', anchor='w', padx=12)
+        self.attr_info.pack(fill='x', pady=(8 if not details else 0, 0))
+        if details:
+            rec = self.lib.data['features'].get(f['id']) or {}
+            heading('SOURCE')
+            src = self.source_name(rec) if rec else os.path.basename(self.pdf_path or '')
+            when = str(rec.get('modified') or '')[:10]
+            tk.Label(b, text='%s\n%s%s' % (src, ('by %s' % rec['by']) if rec.get('by') else 'new',
+                                           ('   edited %s' % when) if when else ''),
+                     bg=PANEL2, fg='#3b424a', font=(FONT, 9), justify='left', anchor='w', padx=12, wraplength=270).pack(fill='x')
+        self.attr_err = tk.Label(b, text='', bg=PANEL2, fg='#b3261e', font=(FONT, 9), anchor='w', padx=12, wraplength=270, justify='left')
+        self.attr_err.pack(fill='x', pady=(6, 0))
+        make_button(b, 'Delete this markup', self.delete_selected, padx=10, pady=5).pack(anchor='w', padx=12, pady=(8, 0))
+        self.update_attr_info(f)
+
+    def update_attr_info(self, f):
+        if not f or self.attr_info is None:
+            return
+        lyr = self.layer(f['layer'])
+        lines = []
+        utm = [self.to_utm(self.page_index, x, y) for x, y in f['pts']]
+        if lyr and all(u is not None for u in utm) and utm:
+            geom = lyr['geometry']
+            if geom == 'slope' and len(utm) >= 2:
+                mx, my = (utm[0][0] + utm[1][0]) / 2, (utm[0][1] + utm[1][1]) / 2
+                az = int(round(export.azimuth(utm[0][0], utm[0][1], utm[1][0], utm[1][1]))) % 360
+                lines += ['Angle  %d°  (0 = N, 90 = E)' % az, 'E {:,.1f}   N {:,.1f}'.format(mx, my)]
+            elif geom == 'point':
+                lines.append('E {:,.1f}   N {:,.1f}'.format(*utm[0]))
+            elif geom == 'line':
+                lines += ['Length  {:,.1f} m'.format(export.line_length(utm)), '%d vertices' % len(utm)]
+            else:
+                lines += ['Area  {:,.3f} ha'.format(abs(export.ring_area([list(u) for u in utm])) / 10000),
+                          'Perimeter  {:,.1f} m'.format(export.line_length(utm + [utm[0]])), '%d vertices' % len(utm)]
+            lines.append('NAD83 UTM zone %sN' % self.effective_zone())
+        else:
+            lines.append('Not georeferenced')
+        if not self.settings.get('pane_details'):
+            lines = lines[:1]
+        self.attr_info.config(text='\n'.join(lines))
+
+    def apply_attr_pane(self):
+        """Write what is typed in the Attributes pane into the selected markup."""
+        f = self.selected_feature()
+        if not f or self.attr_for != (f['id'], f['layer']) or not self.attr_vars:
+            return
+        lyr = self.layer(f['layer'])
+        new_attrs = dict(f['attrs'])
+        for fld in lyr['fields']:
+            if fld['name'] not in self.attr_vars:
+                continue
+            val = self.attr_vars[fld['name']].get().strip()
+            val = self.attr_shown.get(fld['name'], {}).get(val, val)
+            if fld['type'] == 'number' and val and export._number(val) is None:
+                self.attr_err.config(text='%s must be a number.' % (fld.get('label') or fld['name']))
+                return
+            new_attrs[fld['name']] = val
+        self.attr_err.config(text='')
+        if '__only' in self.attr_vars:      # the detailed view is open
+            new_values = {}
+            for item in self.schema['project_fields']:
+                v = self.attr_vars['__job_' + item['name']].get().strip()
+                if v:
+                    new_values[item['name']] = v
+            new_only = self.fp if self.attr_vars['__only'].get() else None
+        else:
+            new_values, new_only = dict(f.get('values') or {}), f.get('only')
+        target = next((l for l in self.schema['layers'] if l['name'] == self.attr_vars['__type'].get()
+                       and l['geometry'] == lyr['geometry']), lyr)
+        old_attrs = {k: v for k, v in f['attrs'].items()}
+        changed = (new_attrs != old_attrs or new_values != (f.get('values') or {})
+                   or bool(new_only) != bool(f.get('only')) or target['id'] != lyr['id'])
+        if not changed:
+            return
+        self.checkpoint()
+        f['attrs'], f['values'], f['only'] = new_attrs, new_values, new_only
+        if target['id'] != lyr['id']:
+            keep = {fl['name'] for fl in target['fields']}
+            f['attrs'] = {k: v for k, v in f['attrs'].items() if k in keep}
+            f['layer'] = target['id']
+            if target['geometry'] == 'slope':
+                self.resize_slopes()
+            self.update_counts()
+        self.redraw()
+
+    # ------------------------------------------------------------ settings
+    def read_settings(self):
+        for path in (self.settings_path, self.old_settings_path):
+            try:
+                with open(path, 'r', encoding='utf-8') as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict):
+                    return data
+            except (OSError, ValueError, TypeError):
+                continue
+        return {}
+
+    def write_settings(self):
+        try:
+            os.makedirs(os.path.dirname(self.settings_path), exist_ok=True)
+            with open(self.settings_path, 'w', encoding='utf-8') as handle:
+                json.dump(self.settings, handle)
+        except OSError:
+            pass
+
+    def restore_window_state(self):
+        if self.settings.get('maximized'):
+            try:
+                self.root.state('zoomed')
+            except tk.TclError:
+                pass
+
+    def start_dir(self):
+        if self.pdf_path:
+            return os.path.dirname(self.pdf_path)
+        d = self.settings.get('last_dir')
+        return d if d and os.path.isdir(d) else os.path.expanduser('~')
+
+    def close_app(self):
+        if not self.save():
+            if not messagebox.askyesno(APP, 'The library could not be saved. Close anyway and lose the last changes?',
+                                       parent=self.root):
+                return
+        try:
+            maximized = self.root.state() == 'zoomed'
+            self.settings['maximized'] = maximized
+            if not maximized:
+                self.settings['geometry'] = self.root.wm_geometry()
+        except tk.TclError:
+            pass
+        self.settings.pop('schema', None)
+        self.settings['hidden'] = sorted(self.hidden)
+        self.settings['library'] = self.lib.path
+        self.write_settings()
+        if self.doc:
+            self.doc.close()
+        if self.pending_update:
+            try:
+                updater.run_installer(*self.pending_update[:2], relaunch=self.relaunch)
+            except Exception as exc:
+                messagebox.showwarning(APP, 'The update could not be started. Glyph will offer it again next time.'
+                                       '\n\n%s' % exc, parent=self.root)
+        self.root.destroy()
+
+    def load_arg(self):
+        if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
+            if sys.argv[1].lower().endswith('.gplan'):
+                self.import_project(sys.argv[1])
+            else:
+                self.open_pdf(sys.argv[1])
+        elif not self.doc:
+            self.set_status()
+
+    # -------------------------------------------------------------- titles
+    def project_name(self):
+        """A short name for what is being worked on: the block, else the PDF."""
+        if self.block:
+            return re.sub(r'[^A-Za-z0-9 _.-]+', '_', self.block).strip() or 'Glyph'
+        if self.pdf_path:
+            return os.path.splitext(os.path.basename(self.pdf_path))[0]
+        return self.lib.data.get('name') or 'Glyph'
+
+    def update_title(self):
+        lib = self.lib.data.get('name') or ''
+        if not self.doc:
+            self.root.title('%s — %s' % (lib, APP))
+        else:
+            self.root.title('%s — %s — %s' % (os.path.basename(self.pdf_path), lib, APP))
+        self.block_label.config(text=('Block: %s' % self.block) if self.block else
+                                ('Set block name…' if self.doc else ''))
+
+    def mark_dirty(self):
+        """Something changed: write it to the library shortly (saves are cheap and atomic)."""
+        self.dirty = True
+        if self.save_job is not None:
+            self.root.after_cancel(self.save_job)
+        self.save_job = self.root.after(1500, self.save)
+
+    def set_status(self, text=None):
+        if text is None:
+            if not self.doc:
+                text = 'Open a PDF to start. Markups already in the library appear on any map that overlaps them.'
+            elif self.mode == 'gcp':
+                text = 'Click a spot on the map whose UTM coordinates you know.   Esc to cancel.'
+            elif self.mode == 'draw':
+                lyr = self.layer()
+                geom = lyr['geometry'] if lyr else ''
+                text = {'point': 'Click to place the point.',
+                        'slope': 'Draw a short line pointing downslope: click, then click again (or drag). It becomes one arrow point at the middle of your line.',
+                        'line': 'Click to add points.   Double-click, Enter or right-click to finish.   Backspace removes the last point.   Esc cancels.',
+                        'polygon': 'Click around the area.   Double-click, Enter or right-click to close it.   Backspace removes the last point.   Esc cancels.',
+                        }.get(geom, '')
+                if lyr:
+                    text = '%s  —  %s' % (lyr['name'].upper(), text)
+            elif self.mode == 'text':
+                text = 'Drag a box around text on the PDF to copy it to the clipboard.'
+            elif self.mode == 'select':
+                text = 'Click a markup to select it.   Drag it to move it, drag its squares to reshape it.   Del deletes.'
+            else:
+                text = 'Drag to pan.   Mouse wheel zooms at the cursor.   Middle button or Space + drag pans in any tool.'
+        self.status.config(text='  ' + text)
+
+    # ------------------------------------------------------------- georef
+    def page_georefs(self, page=None):
+        page = self.page_index if page is None else page
+        gcps = self.gcps.get(page, [])
+        if len(gcps) >= 2:
+            try:
+                return [geo.manual_georef(gcps, self.effective_zone() or 11)]
+            except ValueError:
+                pass
+        if page not in self.pdf_georefs and self.doc:
+            try:
+                self.pdf_georefs[page] = geo.read_page_georefs(self.doc, self.doc[page])
+            except Exception:
+                self.pdf_georefs[page] = []
+        return self.pdf_georefs.get(page, [])
+
+    def auto_zone(self):
+        if not self.doc:
+            return None
+        for page in [self.page_index] + list(range(self.doc.page_count)):
+            refs = self.pdf_georefs.get(page)
+            if refs is None:
+                try:
+                    refs = self.pdf_georefs[page] = geo.read_page_georefs(self.doc, self.doc[page])
+                except Exception:
+                    refs = self.pdf_georefs[page] = []
+            if refs:
+                try:
+                    return refs[0].default_zone()
+                except Exception:
+                    pass
+        return None
+
+    def effective_zone(self):
+        return self.zone or self.auto_zone()
+
+    def to_utm(self, page, x, y):
+        refs = self.page_georefs(page)
+        zone = self.effective_zone()
+        if not refs or not zone:
+            return None
+        g = geo.pick_georef(refs, x, y)
+        try:
+            return g.to_utm(x, y, zone)
+        except (ValueError, ZeroDivisionError, OverflowError):
+            return None
+
+    def georef_summary(self):
+        if not self.doc:
+            return 'No PDF open.'
+        refs = self.page_georefs()
+        if not refs:
+            return ('This page has no built-in georeferencing. Features can be drawn, but shapefiles '
+                    'cannot be exported until control points are added below.')
+        g = refs[0]
+        lines = ['Source: %s' % ('manual control points' if g.source == 'manual' else 'built into the PDF'),
+                 'Map projection: %s' % g.label,
+                 'Map scale: about 1:%s' % format(int(round(g.metres_per_point() * 72 / 0.0254, -1)), ','),
+                 'Fit of the reference points: %.2f m' % g.residual]
+        if len(refs) > 1:
+            lines.append('%d georeferenced map frames on this page.' % len(refs))
+        if not g.exact:
+            lines.append('The projection was not recognised, so positions are approximate.')
+        return '\n'.join(lines)
+
+    def update_georef_banner(self):
+        text = ''
+        if self.doc:
+            refs = self.page_georefs()
+            if not refs:
+                text = ('This PDF is not georeferenced. Markups stay with this PDF only and are left out of exports '
+                        'unless control points are added (Setup › Map settings).')
+            elif not refs[0].exact:
+                text = '⚠ The PDF projection was not recognised; exported positions will be approximate.'
+        if text:
+            self.warn_label.config(text=text)
+            self.warn_label.pack(fill='x', before=self.main)
+        else:
+            self.warn_label.pack_forget()
+
+    # ------------------------------------------------------------- opening
+    # ------------------------------------------------------------- library
+    @staticmethod
+    def default_library_path():
+        docs = os.path.join(os.path.expanduser('~'), 'Documents')
+        base = docs if os.path.isdir(docs) else os.path.expanduser('~')
+        return os.path.join(base, 'Glyph', 'Glyph Library' + library.EXT)
+
+    def open_library(self, path, startup=False):
+        """Make `path` the working library. Returns True on success."""
+        self.lib_note = ''
+        try:
+            lib = library.Library.open(path)
+        except (OSError, ValueError) as exc:
+            if not startup:
+                messagebox.showerror(APP, 'That library could not be opened.\n\n%s' % exc, parent=self.root)
+                return False
+            fallback = self.default_library_path()
+            if os.path.abspath(path) != os.path.abspath(fallback):
+                self.lib_note = '%s could not be opened (%s). The default library is in use instead.' % (path, exc)
+                return self.open_library(fallback, startup=True)
+            # even the default is unreadable with no backup: start an empty one beside it, never overwrite
+            alt = os.path.splitext(fallback)[0] + ' (new)' + library.EXT
+            self.lib_note = '%s\n\nA new empty library was started: %s' % (exc, alt)
+            lib = library.Library(alt)
+            lib.dirty = True
+        if lib.recovered_from:
+            self.lib_note = ('The library file was damaged (%s), so the newest good backup was opened instead:\n\n%s'
+                             '\n\nAnything drawn after that backup needs to be redrawn. The damaged file was kept '
+                             'beside the library.' % (lib.problem, os.path.basename(lib.recovered_from)))
+        old = self.settings.pop('schema', None)     # a feature list from before libraries existed
+        if old and not lib.live() and not os.path.exists(lib.path) and not sch.is_old_builtin(old):
+            try:
+                lib.schema = sch.normalise(old)
+            except Exception:
+                pass
+        self.lib = lib
+        self.settings['library'] = lib.path
+        if lib.dirty:
+            try:
+                lib.save()
+            except OSError as exc:
+                self.lib_note = (self.lib_note + '\n\n' if self.lib_note else '') + \
+                    'The library cannot be saved to %s (%s).' % (lib.path, exc)
+        return True
+
+    def _change_library(self, path):
+        self.save()
+        if not self.open_library(path):
+            return
+        self.write_settings()
+        self.layer_id = None
+        self.swatches = {}
+        if self.doc:
+            self.attach_doc()
+            self.load_view()
+        self.refresh_palette()
+        self.update_title()
+        self.set_mode('pan')
+        if self.lib_note:
+            messagebox.showwarning(APP, self.lib_note, parent=self.root)
+
+    def switch_library(self):
+        path = filedialog.askopenfilename(parent=self.root, initialdir=os.path.dirname(self.lib.path),
+                                          filetypes=[('Glyph library', '*' + library.EXT)])
+        if path:
+            self._change_library(path)
+
+    def new_library(self):
+        path = filedialog.asksaveasfilename(parent=self.root, initialdir=os.path.dirname(self.lib.path),
+                                            defaultextension=library.EXT, initialfile='New Library' + library.EXT,
+                                            filetypes=[('Glyph library', '*' + library.EXT)])
+        if not path:
+            return
+        if os.path.exists(path):
+            messagebox.showinfo(APP, 'That library already exists, so it will be opened as it is.', parent=self.root)
+        else:
+            keep = self.schema
+            self.save()
+            fresh = library.Library(path)
+            fresh.schema = keep         # a new library starts with the feature list you already use
+            try:
+                fresh.save()
+            except OSError as exc:
+                messagebox.showerror(APP, 'Could not create the library.\n\n%s' % exc, parent=self.root)
+                return
+        self._change_library(path)
+
+    def restore_backup(self):
+        backups = self.lib.backups()
+        if not backups:
+            messagebox.showinfo(APP, 'This library has no backups yet. One is kept every few minutes while you work.',
+                                parent=self.root)
+            return
+        path = filedialog.askopenfilename(parent=self.root, initialdir=self.lib.backup_dir,
+                                          title='Pick the backup to go back to',
+                                          filetypes=[('Glyph library', '*' + library.EXT)])
+        if not path:
+            return
+        try:
+            old = library.Library.open(path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(APP, 'That backup cannot be read.\n\n%s' % exc, parent=self.root)
+            return
+        if not messagebox.askyesno(APP, 'Go back to this backup?\n\n%s\n%d markups (now: %d)\n\nThe current library '
+                                   'is itself kept as a backup first.' % (
+                                       os.path.basename(path), len(old.live()), len(self.lib.live())), parent=self.root):
+            return
+        self.save()
+        self.lib._last_backup = 0
+        self.lib.data = old.data
+        self.lib.dirty = True
+        self.features, self.view_sig, self.view_pts = [], {}, {}
+        self.save()
+        if self.doc:
+            self.attach_doc()
+            self.load_view()
+        self.refresh_palette()
+        self.redraw()
+
+    def save(self, announce=False):
+        """Write everything to the library file. Returns False when the disk refused."""
+        if self.save_job is not None:
+            self.root.after_cancel(self.save_job)
+            self.save_job = None
+        if self.lib is None:
+            return True
+        self.flush_view()
+        if self.doc and self.fp:
+            d = self.lib.doc(self.fp, os.path.basename(self.pdf_path))
+            state = {'values': dict(self.pvals), 'gcps': {str(k): v for k, v in self.gcps.items()},
+                     'zone': self.zone, 'filter': self.view_filter}
+            if any(d.get(k) != v for k, v in state.items()):
+                d.update(state)
+                self.lib.dirty = True
+            if self.pvals and self.lib.data.get('values') != self.pvals:
+                self.lib.data['values'] = dict(self.pvals)
+                self.lib.dirty = True
+        if self.lib.dirty:
+            try:
+                self.lib.save()
+            except OSError as exc:
+                self.set_status('⚠ Could not save the library: %s' % exc)
+                if announce:
+                    messagebox.showerror(APP, 'The library could not be saved.\n\n%s\n\n%s' % (self.lib.path, exc),
+                                         parent=self.root)
+                return False
+        self.dirty = False
+        if announce:
+            self.set_status('Saved to %s' % os.path.basename(self.lib.path))
+            self.root.after(2500, self.set_status)
+        return True
+
+    # ----------------------------------------------- library <-> this page
+    def shown(self, f):
+        return f['layer'] not in self.hidden
+
+    def load_view(self):
+        """Pull every markup that falls on this page out of the library, into page coordinates."""
+        self.features, self.view_sig, self.view_pts = [], {}, {}
+        self.undo_stack, self.redo_stack = [], []
+        self.selected = self.draft = None
+        if not self.doc:
+            return
+        refs = self.page_georefs()
+        boxes = []
+        for g in refs:
+            try:
+                boxes.append(g.lonlat_box(g.bbox or tuple(self.page().rect)))
+            except Exception:
+                boxes.append(None)
+        layers = {l['id'] for l in self.schema['layers']}
+        block_field, block = sch.block_field(self.schema), self.block
+        promote = []
+        for rec in self.lib.live():
+            if rec.get('layer') not in layers or not rec.get('pts'):
+                continue
+            if rec.get('only') and rec['only'] != self.fp:
+                continue
+            if self.view_filter == 'map' and rec.get('doc') != self.fp:
+                continue
+            if self.view_filter == 'block' and block and (rec.get('values') or {}).get(block_field) != block:
+                continue
+            if rec.get('space') == 'page':
+                if rec.get('doc') != self.fp or rec.get('page') != self.page_index:
+                    continue
+                pts = [[float(p[0]), float(p[1])] for p in rec['pts']]
+                if refs:
+                    promote.append(rec['id'])       # the page has since been georeferenced
+            else:
+                if not refs:
+                    continue
+                lons = [p[0] for p in rec['pts']]
+                lats = [p[1] for p in rec['pts']]
+                g = None
+                for cand, b in zip(refs, boxes):
+                    if b and not (max(lons) < b[0] or min(lons) > b[2] or max(lats) < b[1] or min(lats) > b[3]):
+                        g = cand
+                        break
+                if g is None:
+                    continue
+                try:
+                    pts = [list(g.from_lonlat(lon, lat)) for lon, lat in rec['pts']]
+                except (ValueError, ZeroDivisionError, OverflowError):
+                    continue
+                x0, y0, x1, y1 = g.bbox or tuple(self.page().rect)
+                if max(p[0] for p in pts) < x0 or min(p[0] for p in pts) > x1 or \
+                        max(p[1] for p in pts) < y0 or min(p[1] for p in pts) > y1:
+                    continue
+            self.features.append({'id': rec['id'], 'layer': rec['layer'], 'page': self.page_index, 'pts': pts,
+                                  'attrs': dict(rec.get('attrs') or {}), 'values': dict(rec.get('values') or {}),
+                                  'only': rec.get('only')})
+        self.resize_slopes()
+        for f in self.features:
+            self.view_pts[f['id']] = json.dumps(f['pts'])
+            if f['id'] not in promote:
+                self.view_sig[f['id']] = self.signature(f)
+            else:
+                self.view_sig[f['id']] = ''
+        self.update_counts()
+
+    @staticmethod
+    def signature(f):
+        return json.dumps([f['pts'], f['attrs'], f.get('values'), f['layer'], f.get('only')], sort_keys=True)
+
+    def flush_view(self):
+        """Write edits made on this page back to the library, in real-world coordinates."""
+        if not self.doc or self.lib is None or not self.fp:
+            return
+        refs = self.page_georefs()
+        current = set()
+        for f in self.features:
+            current.add(f['id'])
+            sig = self.signature(f)
+            if not self.view_force and self.view_sig.get(f['id']) == sig:
+                continue
+            old = self.lib.data['features'].get(f['id'])
+            rec = dict(old) if old and not old.get('deleted') else {
+                'id': f['id'], 'doc': self.fp, 'doc_name': os.path.basename(self.pdf_path), 'source': 'drawn'}
+            rec.update(layer=f['layer'], attrs=dict(f['attrs']), values=dict(f.get('values') or {}),
+                       only=f.get('only'))
+            moved = self.view_force or self.view_pts.get(f['id']) != json.dumps(f['pts']) \
+                or not self.view_sig.get(f['id']) or 'pts' not in rec
+            if moved:
+                if refs:
+                    g = geo.pick_georef(refs, f['pts'][0][0], f['pts'][0][1])
+                    try:
+                        rec['pts'] = [list(g.to_lonlat(x, y)) for x, y in f['pts']]
+                        rec['space'] = 'geo'
+                        rec.pop('page', None)
+                    except (ValueError, ZeroDivisionError, OverflowError):
+                        continue
+                else:
+                    rec.update(space='page', pts=[list(p) for p in f['pts']], doc=self.fp, page=self.page_index)
+            self.lib.put(rec)
+            self.view_sig[f['id']] = sig
+            self.view_pts[f['id']] = json.dumps(f['pts'])
+        for fid in [i for i in self.view_sig if i not in current]:
+            self.lib.delete(fid)
+            del self.view_sig[fid]
+            self.view_pts.pop(fid, None)
+        self.view_force = False
+
+    def source_name(self, rec):
+        """Where a markup came from: the PDF it was drawn on, or the file it was imported from."""
+        if rec.get('doc_name'):
+            return rec['doc_name']
+        name = (self.lib.data['docs'].get(rec.get('doc')) or {}).get('name') if rec.get('doc') else ''
+        if name:
+            return name
+        src = str(rec.get('source') or '')
+        if src.startswith('import:'):
+            return 'Imported: ' + src[7:]
+        return '(unknown source)'
+
+    def show_inventory(self):
+        self.finish_draft()
+        InventoryDialog(self.root, self).run()
+        if self.doc:
+            self.redraw()
+
+    def set_filter(self):
+        key = next((k for k, v in FILTERS.items() if v == self.filter_var.get()), 'all')
+        if key != self.view_filter and self.doc:
+            self.finish_draft()
+            self.flush_view()
+            self.view_filter = key
+            self.lib.dirty = True
+            self.load_view()
+            self.redraw()
+        self.canvas.focus_set()
+
+    def toggle_map_only(self):
+        f = self.selected_feature()
+        if not f:
+            self.set_status('Select a markup first, then press M to keep it on this map only (or release it).')
+            return
+        self.checkpoint()
+        f['only'] = None if f.get('only') else self.fp
+        self.set_status('This markup now shows %s.' % ('on this map only' if f['only'] else
+                                                       'on every map that overlaps it'))
+
+    # ------------------------------------------------------------- opening
+    def open_pdf_dialog(self):
+        path = filedialog.askopenfilename(parent=self.root, initialdir=self.start_dir(),
+                                          filetypes=[('PDF files', '*.pdf')])
+        if path:
+            self.open_pdf(path)
+
+    def load_document(self, path):
+        candidate = fitz.open(path)
+        try:
+            if not candidate.is_pdf:
+                raise ValueError('This file is not a PDF.')
+            if candidate.needs_pass:
+                raise ValueError('Password-protected PDF. Please unlock it first.')
+            if candidate.page_count == 0:
+                raise ValueError('The PDF contains no pages.')
+        except Exception:
+            candidate.close()
+            raise
+        if self.doc:
+            self.doc.close()
+        self.doc, self.pdf_path = candidate, path
+        self.pdf_georefs = {}
+        self.page_index = 0
+        self.dlist = None
+        self.base_cache = None
+        self.settings['last_dir'] = os.path.dirname(path)
+
+    def attach_doc(self):
+        """Recall what the library knows about this PDF: block and job values, control points, zone."""
+        self.fp = library.fingerprint(self.pdf_path)
+        known = self.fp in self.lib.data['docs']
+        d = self.lib.doc(self.fp, os.path.basename(self.pdf_path))
+        if known:
+            self.pvals = {str(k): str(v) for k, v in (d.get('values') or {}).items() if str(v).strip()}
+        else:       # a new map: carry the job over, but not the block
+            block_field = sch.block_field(self.schema)
+            self.pvals = {k: v for k, v in (self.lib.data.get('values') or {}).items() if k != block_field}
+        self.zone = d.get('zone') if isinstance(d.get('zone'), int) else None
+        self.gcps = {}
+        for k, v in (d.get('gcps') or {}).items():
+            try:
+                self.gcps[int(k)] = [[float(a) for a in p[:4]] for p in v]
+            except (TypeError, ValueError):
+                pass
+        self.view_filter = d.get('filter') if d.get('filter') in FILTERS else 'all'
+        self.filter_var.set(FILTERS[self.view_filter])
+
+    def open_pdf(self, path):
+        self.finish_draft()
+        self.save()
+        try:
+            self.load_document(path)
+        except Exception as exc:
+            messagebox.showerror(APP + ' — Open failed', str(exc), parent=self.root)
+            return
+        try:
+            self.attach_doc()
+        except OSError as exc:
+            messagebox.showerror(APP + ' — Open failed', str(exc), parent=self.root)
+            return
+        self.features, self.view_sig, self.view_pts = [], {}, {}
+        self.after_open()
+        self.root.after(50, self.ask_block)
+
+    def ask_block(self):
+        if self.doc and not self.block and self.page_georefs():
+            self.project_settings()
+
+    def after_open(self):
+        self.page_frame.pack_forget()
+        if self.doc.page_count > 1:
+            self.page_frame.pack(side='left', padx=(8, 4))
+        self.update_georef_banner()
+        self.root.update_idletasks()
+        self.load_view()
+        self.refresh_palette()
+        self.update_title()
+        self.set_mode('pan')
+        self.fit_page()
+        n = len(self.features)
+        if n:
+            self.set_status('%d markup%s from the library fall%s on this map.' % (n, '' if n == 1 else 's',
+                                                                               's' if n == 1 else ''))
+            self.root.after(4000, self.set_status)
+
+    # -------------------------------------------------------------- import
+    def import_menu(self):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label='Shapefile…', command=self.import_shapefile)
+        m.add_command(label='KML / KMZ…', command=self.import_kml)
+        m.add_command(label='Glyph library (merge)…', command=self.import_library)
+        m.add_command(label='Old Glyph Plan project (.gplan)…', command=self.import_project_dialog)
+        m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+
+    def imported_layer(self, geometry):
+        """The catch-all feature type for imported shapes that match nothing in the list."""
+        name = {'point': 'Imported point', 'line': 'Imported line', 'polygon': 'Imported polygon'}[geometry]
+        lyr = next((l for l in self.schema['layers'] if l['name'] == name), None)
+        if lyr is None:
+            lyr = sch.layer(name, geometry, 'IMPORTED_' + geometry.upper(), '#00b4d8', 1.2,
+                            fields=[sch.field('NAME', label='Name', show='{}')])
+            lyr['group'] = interchange.IMPORT_GROUP
+            new = copy.deepcopy(self.schema)
+            new['layers'].append(lyr)
+            self.schema = sch.normalise(new)
+            lyr = next(l for l in self.schema['layers'] if l['name'] == name)
+        return lyr
+
+    def add_shapes(self, shapes, source, notes):
+        """Put imported shapes into the library, matched to feature types where possible."""
+        if not shapes:
+            messagebox.showinfo(APP, 'Nothing to import was found in that file.', parent=self.root)
+            return
+        if len(shapes) > 20000 and not messagebox.askyesno(
+                APP, 'That file holds %d shapes. Import them all?' % len(shapes), parent=self.root):
+            return
+        self.flush_view()
+        tally, unmatched = {}, 0
+        for shp in shapes:
+            lyr, attrs, values = interchange.match_layer(shp, self.schema)
+            if lyr is None:
+                lyr = self.imported_layer(shp['geometry'])
+                attrs = {'NAME': (shp.get('name') or '')[:120]}
+                unmatched += 1
+            pts = shp['pts']
+            if lyr['geometry'] == 'slope' and shp['geometry'] == 'point':   # a point with an angle: rebuild a short direction line
+                ang = export._number((shp.get('attrs') or {}).get('Angle') or (shp.get('attrs') or {}).get('AZIMUTH') or 0) or 0.0
+                lon, lat = pts[0]
+                d = 10.0 / 111320.0
+                dx = math.sin(math.radians(ang)) * d / max(0.1, math.cos(math.radians(lat)))
+                dy = math.cos(math.radians(ang)) * d
+                pts = [[lon - dx, lat - dy], [lon + dx, lat + dy]]
+            self.lib.put({'layer': lyr['id'], 'space': 'geo', 'pts': [list(p) for p in pts], 'attrs': attrs,
+                          'values': values, 'only': None, 'doc': None, 'source': 'import:' + os.path.basename(source)})
+            tally[lyr['name']] = tally.get(lyr['name'], 0) + 1
+        self.save()
+        if self.doc:
+            self.load_view()
+        self.refresh_palette()
+        self.redraw()
+        lines = ['%d shape%s imported from %s.' % (len(shapes), '' if len(shapes) == 1 else 's', os.path.basename(source)), '']
+        lines += ['  %s: %d' % kv for kv in sorted(tally.items(), key=lambda kv: -kv[1])[:14]]
+        if unmatched:
+            lines += ['', '%d did not match a feature type and went to the "Imported" group.' % unmatched]
+        if self.doc:
+            lines += ['', '%d markup%s now show on this map.' % (len(self.features), '' if len(self.features) == 1 else 's')]
+        messagebox.showinfo(APP, '\n'.join(lines + ([''] + notes if notes else [])), parent=self.root)
+
+    def import_shapefile(self):
+        paths = filedialog.askopenfilenames(parent=self.root, initialdir=self.start_dir(),
+                                            filetypes=[('Shapefile', '*.shp')])
+        for path in paths or []:
+            try:
+                shapes, notes = interchange.read_shapefile(path)
+            except (ValueError, OSError) as exc:
+                messagebox.showerror(APP, '%s\n\n%s' % (os.path.basename(path), exc), parent=self.root)
+                continue
+            self.add_shapes(shapes, path, notes)
+
+    def import_kml(self):
+        path = filedialog.askopenfilename(parent=self.root, initialdir=self.start_dir(),
+                                          filetypes=[('KML / KMZ', '*.kml *.kmz')])
+        if not path:
+            return
+        try:
+            shapes = interchange.read_kml(path)
+        except (ValueError, OSError, zipfile.BadZipFile) as exc:
+            messagebox.showerror(APP, '%s\n\n%s' % (os.path.basename(path), exc), parent=self.root)
+            return
+        self.add_shapes(shapes, path, [])
+
+    def import_library(self, path=None):
+        path = path or filedialog.askopenfilename(parent=self.root, initialdir=self.start_dir(),
+                                                  filetypes=[('Glyph library', '*' + library.EXT)])
+        if not path:
+            return
+        try:
+            other = library.Library.open(path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(APP, 'That library cannot be read.\n\n%s' % exc, parent=self.root)
+            return
+        self.flush_view()
+        added, updated, removed = self.lib.merge(other)
+        held = self.lib.held_back
+        if held and messagebox.askyesno(
+                APP, '%d markup%s in that file %s deleted from this library earlier.\n\nBring %s back?' % (
+                    held, '' if held == 1 else 's', 'was' if held == 1 else 'were', 'it' if held == 1 else 'them'),
+                parent=self.root):
+            more = self.lib.merge(other, revive=True)
+            added += more[0]
+        self.save()
+        if self.doc:
+            self.load_view()
+        self.refresh_palette()
+        self.redraw()
+        messagebox.showinfo(APP, 'Merged %s.\n\n%d new, %d updated, %d removed.\nMarkups already here and unchanged '
+                            'were left alone.' % (os.path.basename(path), added, updated, removed), parent=self.root)
+
+    def import_project_dialog(self):
+        path = filedialog.askopenfilename(parent=self.root, initialdir=self.start_dir(),
+                                          filetypes=[('Glyph Plan project', '*.gplan')])
+        if path:
+            self.import_project(path)
+
+    def import_project(self, path):
+        """Bring a project saved by Glyph Plan 1.x into the library, then open its map."""
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict) or data.get('format') != PROJECT_FORMAT:
+                raise ValueError('This is not a Glyph Plan project file.')
+            old_builtin = sch.is_old_builtin(data.get('schema'))
+            schema = sch.normalise(data.get('schema'))
+        except Exception as exc:
+            messagebox.showerror(APP + ' — Import failed', str(exc), parent=self.root)
+            return
+        pdf = data.get('pdf') or {}
+        candidates = [pdf.get('path'), os.path.join(os.path.dirname(path), pdf.get('name') or '')]
+        pdf_path = next((p for p in candidates if p and os.path.isfile(p)), None)
+        if not pdf_path:
+            messagebox.showinfo(APP, 'The PDF for this project (%s) is needed to place its markups. Please locate it.'
+                                % (pdf.get('name') or 'unknown'), parent=self.root)
+            pdf_path = filedialog.askopenfilename(parent=self.root, initialdir=os.path.dirname(path),
+                                                  filetypes=[('PDF files', '*.pdf')])
+            if not pdf_path:
+                return
+        feats = [f for f in data.get('features') or [] if isinstance(f, dict) and f.get('pts')]
+        if old_builtin:
+            schema = sch.adopt_builtin(schema, feats)
+        vals = data.get('values') if isinstance(data.get('values'), dict) else {}
+        vals = {str(k): str(v) for k, v in vals.items() if str(v).strip()}
+        if data.get('block') and not vals.get(sch.block_field(schema)):
+            vals[sch.block_field(schema)] = str(data['block'])
+        zone = data.get('zone') if isinstance(data.get('zone'), int) else None
+        gcps = {}
+        for k, v in (data.get('gcps') or {}).items():
+            try:
+                gcps[int(k)] = [[float(a) for a in p[:4]] for p in v]
+            except (TypeError, ValueError):
+                pass
+        try:
+            src = fitz.open(pdf_path)
+            fp = library.fingerprint(pdf_path)
+        except Exception as exc:
+            messagebox.showerror(APP + ' — Import failed', str(exc), parent=self.root)
+            return
+        other = library.Library(path)
+        other.data['schema'] = schema
+        layers = {l['id']: l for l in schema['layers']}
+        refs_by_page, count = {}, 0
+        try:
+            for f in feats:
+                try:
+                    page = int(f.get('page', 0))
+                    pts = [[float(p[0]), float(p[1])] for p in f['pts']]
+                    if f['layer'] not in layers or not 0 <= page < src.page_count:
+                        continue
+                    if page not in refs_by_page:
+                        refs = []
+                        if len(gcps.get(page, [])) >= 2 and zone:
+                            refs = [geo.manual_georef(gcps[page], zone)]
+                        refs_by_page[page] = refs or geo.read_page_georefs(src, src[page])
+                    refs = refs_by_page[page]
+                    rec = {'layer': f['layer'], 'attrs': {str(k): str(v) for k, v in (f.get('attrs') or {}).items()},
+                           'values': dict(vals), 'only': None, 'doc': fp, 'doc_name': os.path.basename(pdf_path),
+                           'source': 'drawn'}
+                    if refs:
+                        g = geo.pick_georef(refs, pts[0][0], pts[0][1])
+                        rec.update(space='geo', pts=[list(g.to_lonlat(x, y)) for x, y in pts])
+                    else:
+                        rec.update(space='page', pts=pts, page=page)
+                    other.put(rec)
+                    count += 1
+                except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError):
+                    continue
+        finally:
+            src.close()
+        other.data['docs'][fp] = {'name': os.path.basename(pdf_path), 'values': vals, 'zone': zone, 'filter': 'all',
+                                  'gcps': {str(k): v for k, v in gcps.items()}}
+        self.flush_view()
+        self.lib.merge(other)
+        if fp == self.fp:       # that very map is open: take the project's block and control points now
+            self.pvals, self.zone, self.gcps = dict(vals), zone, gcps
+            self.lib.data['docs'][fp].update(other.data['docs'][fp])
+        self.save()
+        self.open_pdf(pdf_path)
+        messagebox.showinfo(APP, '%d markup%s from %s are now in the library.' % (
+            count, '' if count == 1 else 's', os.path.basename(path)), parent=self.root)
+
+    # -------------------------------------------------------------- export
+    def export_set(self, scope):
+        """Library markups to export: (features with lon/lat points, ids, number left out as not georeferenced)."""
+        self.flush_view()
+        in_view = {f['id'] for f in self.features}
+        block_field, block = sch.block_field(self.schema), self.block
+        layers = {l['id'] for l in self.schema['layers']}
+        out, ids, loose = [], [], 0
+        for rec in self.lib.live():
+            if rec.get('layer') not in layers:
+                continue
+            if scope == 'map' and rec['id'] not in in_view:
+                continue
+            if scope == 'block' and (rec.get('values') or {}).get(block_field) != block:
+                continue
+            if rec.get('space') != 'geo':
+                loose += 1
+                continue
+            out.append({'id': rec['id'], 'layer': rec['layer'], 'page': None, 'pts': rec['pts'],
+                        'attrs': rec.get('attrs') or {}, 'values': rec.get('values') or {}})
+            ids.append(rec['id'])
+        return out, ids, loose
+
+    def export_zone(self, feats):
+        zone = self.effective_zone() if self.doc else None
+        if not zone and feats:
+            lons = [p[0] for f in feats for p in f['pts']]
+            zone = geo.utm_zone_for(sum(lons) / len(lons))
+        return zone
+
+    def choose_export(self, title):
+        counts = {k: len(self.export_set(k)[0]) for k in (('map', 'block', 'all') if self.doc else ('all',))}
+        if not any(counts.values()):
+            messagebox.showinfo(APP, 'There is nothing to export yet. Draw or import some markups on a '
+                                'georeferenced map first.', parent=self.root)
+            return None
+        dlg = ExportDialog(self.root, self, counts, title)
+        return dlg.run()
+
+    def share_zip(self):
+        self.finish_draft()
+        choice = self.choose_export('Share export')
+        if not choice:
+            return
+        scope, database = choice
+        feats, ids, loose = self.export_set(scope)
+        if not feats:
+            messagebox.showinfo(APP, 'Nothing matches that choice.', parent=self.root)
+            return
+        name = self.project_name() if scope != 'all' else (self.lib.data.get('name') or 'Glyph')
+        what = {'map': 'markups on the map ' + os.path.basename(self.pdf_path or ''),
+                'block': 'markups for block ' + self.block, 'all': 'the whole library'}[scope]
+        self.write_zip(feats, ids, loose, name, what, database)
+
+    def records_to_features(self, ids):
+        """Export features for hand-picked library records: (features, ids kept, number not georeferenced)."""
+        layers = {l['id'] for l in self.schema['layers']}
+        out, kept, loose = [], [], 0
+        for fid in ids:
+            rec = self.lib.data['features'].get(fid)
+            if not rec or rec.get('deleted') or rec.get('layer') not in layers:
+                continue
+            if rec.get('space') != 'geo':
+                loose += 1
+                continue
+            out.append({'id': rec['id'], 'layer': rec['layer'], 'page': None, 'pts': rec['pts'],
+                        'attrs': rec.get('attrs') or {}, 'values': rec.get('values') or {}})
+            kept.append(fid)
+        return out, kept, loose
+
+    def write_zip(self, feats, ids, loose, name, what, database, parent=None):
+        parent = parent or self.root
+        zone = self.export_zone(feats)
+        zip_path = filedialog.asksaveasfilename(
+            parent=parent, initialdir=self.start_dir(), defaultextension='.zip',
+            initialfile='%s_export_%s.zip' % (name, datetime.date.today().strftime('%Y%m%d')),
+            filetypes=[('ZIP file', '*.zip')])
+        if not zip_path:
+            return
+        tm = geo.utm(zone)
+        notes = ['Library:  ' + (self.lib.data.get('name') or ''), 'Contains: ' + what]
+        if loose:
+            notes.append('%d markup(s) on maps with no georeferencing were left out.' % loose)
+        try:
+            kmz = os.path.join(os.path.dirname(zip_path), '.%s.kmz.tmp' % name)
+            interchange.write_kmz(kmz, name, self.schema['layers'], feats, self.label_for)
+            summary, total, skipped = export.export_zip(
+                zip_path, name, self.lib.subset(ids, name).to_text(), self.schema, feats,
+                lambda page, lon, lat: tm.fwd(lon, lat), zone, self.pvals, self.block, notes, database,
+                extra_files=[(kmz, name + '.kmz')])
+        except Exception as exc:
+            messagebox.showerror(APP, 'Could not create the ZIP.\n\n%s' % exc, parent=parent)
+            return
+        finally:
+            try:
+                os.remove(kmz)
+            except OSError:
+                pass
+        msg = 'Ready to send (NAD83 UTM zone %dN):\n\n%s\n\n%s' % (zone, '\n'.join(summary), zip_path)
+        if skipped:
+            msg += '\n\n%d markup(s) were skipped because they are incomplete.' % skipped
+        if messagebox.askyesno(APP, msg + '\n\nShow the file in its folder?', parent=parent):
+            self.reveal(zip_path)
+
+    def export_kmz(self):
+        self.finish_draft()
+        choice = self.choose_export('Export KMZ')
+        if not choice:
+            return
+        feats, ids, loose = self.export_set(choice[0])
+        if not feats:
+            return
+        name = self.project_name() if choice[0] != 'all' else (self.lib.data.get('name') or 'Glyph')
+        path = filedialog.asksaveasfilename(parent=self.root, initialdir=self.start_dir(), defaultextension='.kmz',
+                                            initialfile=name + '.kmz', filetypes=[('KMZ file', '*.kmz')])
+        if not path:
+            return
+        try:
+            n = interchange.write_kmz(path, name, self.schema['layers'], feats, self.label_for)
+        except Exception as exc:
+            messagebox.showerror(APP, 'Could not create the KMZ.\n\n%s' % exc, parent=self.root)
+            return
+        if messagebox.askyesno(APP, '%d markup%s written to\n\n%s\n\nShow the file in its folder?' % (
+                n, '' if n == 1 else 's', path), parent=self.root):
+            self.reveal(path)
+
+    # ------------------------------------------------------------- updates
+    def update_url(self):
+        url = (self.settings.get('update_url') or '').strip()
+        if not url:
+            try:
+                with open(resource('config.json'), 'r', encoding='utf-8') as handle:
+                    url = str(json.load(handle).get('update_url') or '').strip()
+            except (OSError, ValueError):
+                url = ''
+        return url
+
+    def preferences(self):
+        """Settings for this computer: how much the Attributes pane shows, snapping, updates."""
+        dlg = Dialog(self.root, 'Preferences')
+        b = dlg.body
+        full = tk.BooleanVar(value=bool(self.settings.get('pane_details')))
+        snap = tk.BooleanVar(value=self.settings.get('snap', True))
+        auto = tk.BooleanVar(value=self.auto_update())
+        every = tk.StringVar(value=self.EVERY_NAMES[self.update_every()])
+        url = tk.StringVar(value=self.update_url())
+
+        def check(var, text, hint):
+            tk.Checkbutton(b, text=text, variable=var, bg=BG, fg=TEXT, selectcolor='#ffffff', activebackground=BG,
+                           activeforeground=TEXT, font=(FONT, 10)).pack(anchor='w')
+            dlg.label(b, hint, fg=MUTED, font=(FONT, 9), justify='left').pack(anchor='w', padx=(24, 0), pady=(0, 10))
+
+        dlg.label(b, 'Attributes pane', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(0, 6))
+        check(full, 'Show the full attribute table for the selected markup',
+              'Off: only what the tech fills in (for example Slope % or FC number).\n'
+              'On: also block, CP and licence per markup, "this map only", measurements and its source PDF.')
+        dlg.label(b, 'Drawing', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
+        check(snap, 'Snap to existing vertices', 'New points jump onto a nearby corner of another markup.')
+        dlg.label(b, 'Updates', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
+        check(auto, 'Update automatically',
+              'On: new versions download in the background and install when you close Glyph.\n'
+              'Windows asks for administrator approval. Off: Glyph asks before downloading.')
+        row = tk.Frame(b, bg=BG)
+        row.pack(anchor='w', pady=(0, 10))
+        dlg.label(row, 'Check for updates').pack(side='left', padx=(0, 10))
+        ttk.Combobox(row, textvariable=every, values=list(self.EVERY_NAMES.values()), state='readonly', width=24,
+                     font=(FONT, 10)).pack(side='left')
+        dlg.label(b, 'Update address (https)').pack(anchor='w')
+        e = dlg.entry(b, url, 70)
+        e.pack(anchor='w', ipady=3, pady=(3, 0))
+
+        def ok():
+            self.settings['pane_details'] = bool(full.get())
+            self.settings['snap'] = bool(snap.get())
+            self.settings['auto_update'] = bool(auto.get())
+            self.settings['update_every'] = next(k for k, v in self.EVERY_NAMES.items() if v == every.get())
+            self.settings.pop('check_updates', None)        # replaced by the two settings above
+            self.settings['update_url'] = url.get().strip()
+            self.write_settings()
+            self.snap_on.set(bool(snap.get()))
+            self.snap_btn.config(bg=BTN_ON if self.snap_on.get() else PANEL)
+            dlg.result = True
+            dlg.destroy()
+        dlg.ok = ok
+        dlg.ok_cancel('Save')
+        if dlg.run():
+            self.apply_attr_pane()
+            self.refresh_attr_pane(force=True)
+
+    EVERY_NAMES = {'launch': 'Every time I launch', 'hour': 'Every hour', 'day': 'Every day', 'week': 'Every week',
+                   'never': 'Never'}
+
+    def auto_update(self):
+        return bool(self.settings.get('auto_update', True))
+
+    def update_every(self):
+        every = self.settings.get('update_every')
+        if every in self.EVERY_NAMES:
+            return every
+        return 'launch' if self.settings.get('check_updates', True) else 'never'    # the setting before 1.8.7
+
+    def auto_check(self, launching=False):
+        """Check when the chosen interval has passed, at start-up and while Glyph stays open."""
+        self.root.after(5 * 60 * 1000, self.auto_check)
+        every = self.update_every()
+        if every != 'never' and not self.updating and updater.check_due(
+                every, self.settings.get('last_update_check'), time.time(), launching):
+            self.check_updates(silent=True)
+
+    def show_update_note(self, text):
+        self.update_note.config(text=text)
+        self.update_note.pack(side='right', padx=10, pady=4)
+
+    def on_update_note(self):
+        if self.pending_update:
+            self.offer_restart()
+        else:
+            self.check_updates(silent=False)
+
+    def offer_restart(self):
+        if messagebox.askyesno(APP, 'Glyph %s is ready. It is installed when Glyph closes, and Windows will ask for '
+                               'administrator approval.\n\nClose and update now?' % self.pending_update[2],
+                               parent=self.root):
+            self.relaunch = True
+            self.close_app()
+            self.relaunch = False       # still here: closing was cancelled
+
+    def check_updates(self, silent=True):
+        url = self.update_url()
+        if not url:
+            if not silent:
+                messagebox.showinfo(APP, 'No update address is set. Add one under Setup › Preferences.',
+                                    parent=self.root)
+            return
+
+        self.in_background(lambda: updater.fetch_manifest(url),
+                           lambda manifest, err: self.on_manifest(manifest, err, silent))
+
+    def in_background(self, job, done):
+        """Run `job` off the main thread and hand (result, error text) to `done` back on it.
+
+        The worker never touches Tk; the window polls for the answer.
+        """
+        box = {}
+
+        def work():
+            try:
+                box['result'] = job()
+            except Exception as exc:
+                box['error'] = str(exc) or exc.__class__.__name__
+
+        def poll():
+            if thread.is_alive():
+                self.root.after(150, poll)
+            else:
+                done(box.get('result'), box.get('error'))
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        self.root.after(150, poll)
+
+    def on_manifest(self, manifest, err, silent):
+        if silent and (self.draft or self.root.grab_current()):     # never interrupt drawing or an open dialog
+            self.root.after(20000, lambda: self.on_manifest(manifest, err, silent))
+            return
+        if manifest or err == updater.NOT_PUBLISHED:
+            self.settings['last_update_check'] = time.time()
+            self.write_settings()
+        if err or not manifest:
+            if not silent and err == updater.NOT_PUBLISHED:
+                messagebox.showinfo(APP, 'No updates to install.\n\nYou have Glyph %s. Nothing has been published at the '
+                                         'update address yet.' % VERSION, parent=self.root)
+            elif not silent:
+                messagebox.showwarning(APP, 'Could not check for updates.\n\n%s' % err, parent=self.root)
+            return
+        handled = False
+        version = str(manifest['version'])
+        newer = updater.is_newer(version, VERSION)
+        if newer and self.pending_update and self.pending_update[2] == version:
+            handled = True
+            if not silent:
+                self.offer_restart()
+        elif newer and self.updating:
+            handled = True
+            if not silent:
+                messagebox.showinfo(APP, 'Glyph %s is already downloading.' % version, parent=self.root)
+        elif newer and silent and self.auto_update():
+            handled = True
+            if updater.can_self_update():
+                self.download_update(manifest, quiet=True)
+            else:
+                self.show_update_note('Glyph %s is available' % version)
+        elif newer and not (silent and version in self.update_declined):
+            handled = True
+            notes = str(manifest.get('notes') or '').strip()
+            if messagebox.askyesno(APP, 'Glyph %s is available (you have %s).%s\n\nDownload it now?' % (
+                    manifest['version'], VERSION, '\n\n' + notes if notes else ''), parent=self.root):
+                self.download_update(manifest)
+            else:
+                self.update_declined.add(version)
+        fl = manifest.get('feature_list') if isinstance(manifest.get('feature_list'), dict) else None
+        try:
+            newer_list = fl and int(fl.get('revision') or 0) > int(self.schema.get('revision') or 0)
+        except (TypeError, ValueError):
+            newer_list = False
+        if newer_list and fl.get('url') and not (silent and fl['url'] in self.update_declined):
+            handled = True
+            if messagebox.askyesno(APP, 'An updated feature list is available. Use it?\n\nMarkups already drawn are kept.',
+                                   parent=self.root):
+                self.fetch_feature_list(fl['url'])
+            else:
+                self.update_declined.add(fl['url'])
+        if not handled and not silent:
+            messagebox.showinfo(APP, 'Glyph %s is up to date.' % VERSION, parent=self.root)
+
+    def fetch_feature_list(self, url):
+        try:
+            new = sch.normalise(updater.fetch_json(url))
+        except Exception as exc:
+            messagebox.showwarning(APP, 'The feature list could not be downloaded.\n\n%s' % exc, parent=self.root)
+            return
+        self.flush_view()
+        merged, id_map = sch.merge_keep_used(new, self.schema, set(self.lib.counts_by_layer()))
+        self.lib.remap_layers(id_map)
+        self.schema = sch.normalise(merged)
+        self.save()
+        if self.doc:
+            self.load_view()
+        self.swatches = {}
+        self.refresh_palette()
+        self.redraw()
+
+    def download_update(self, manifest, quiet=False):
+        """`quiet`: an automatic update, which reports in the tab strip instead of asking."""
+        self.updating = True
+        if not quiet:
+            self.set_status('Downloading Glyph %s…' % manifest['version'])
+
+        self.in_background(lambda: updater.download(manifest.get('url'), manifest.get('sha256')),
+                           lambda path, err: self.on_download(manifest, path, err, quiet))
+
+    def on_download(self, manifest, path, err, quiet=False):
+        self.updating = False
+        if not quiet:
+            self.set_status()
+        if err:
+            if quiet:                   # tried again at the next check; the button reports the reason
+                self.show_update_note('Glyph %s is available' % manifest['version'])
+                return
+            messagebox.showwarning(APP, 'The update was not installed.\n\n%s' % err, parent=self.root)
+            return
+        if not updater.can_self_update():
+            messagebox.showinfo(APP, 'The update was downloaded and verified:\n\n%s\n\nThis copy is not a packaged '
+                                'Windows program, so replace it by hand.' % path, parent=self.root)
+            return
+        self.pending_update = (path, manifest.get('sha256'), str(manifest['version']))
+        self.show_update_note('Glyph %s is ready: installs when you close' % manifest['version'])
+        if not quiet:
+            self.offer_restart()
+
+    @staticmethod
+    def reveal(path):
+        try:
+            if sys.platform.startswith('win'):
+                subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open', '-R', path])
+            else:
+                subprocess.Popen(['xdg-open', os.path.dirname(path)])
+        except OSError:
+            pass
+
+    # ------------------------------------------------------- feature lists
+    def layer(self, lid=None):
+        lid = lid or self.layer_id
+        return next((l for l in self.schema['layers'] if l['id'] == lid), None)
+
+    def counts(self):
+        out = {}
+        for f in self.features:
+            out[f['layer']] = out.get(f['layer'], 0) + 1
+        return out
+
+    def swatch(self, lyr):
+        """Contents row picture: a checkbox (is this type shown?) followed by its map symbol."""
+        on = lyr['id'] not in self.hidden
+        key = json.dumps([on, lyr['geometry'], lyr['color'], lyr['width'], lyr.get('style')], sort_keys=True)
+        if key not in self.swatches:
+            img = Image.new('RGBA', (56, 20), (255, 255, 255, 0))
+            box = icons.checkbox(on, 16)
+            img.alpha_composite(box, (0, 2))
+            try:
+                sym = symbols.swatch(lyr, 30, 20, bg='#ffffff')
+            except Exception:
+                sym = Image.new('RGBA', (30, 20), lyr['color'])
+            img.alpha_composite(sym.convert('RGBA'), (24, 0))
+            self.swatches[key] = ImageTk.PhotoImage(img)
+        return self.swatches[key]
+
+    def group_check(self, name):
+        ids = [l['id'] for l in self.schema['layers'] if sch.group_of(l) == name]
+        off = sum(1 for i in ids if i in self.hidden)
+        state = (off == 0, 0 < off < len(ids))
+        key = ('group',) + state
+        if key not in self.swatches:
+            self.swatches[key] = ImageTk.PhotoImage(icons.checkbox(state[0], 16, state[1]))
+        return self.swatches[key]
+
+    def refresh_palette(self):
+        self.palette.unbind('<<TreeviewSelect>>')
+        for iid in self.palette.get_children():     # remember which groups were folded
+            self.group_open[iid] = bool(self.palette.item(iid, 'open'))
+        self.palette.delete(*self.palette.get_children())
+        counts = self.counts()
+        names = sch.groups(self.schema)
+        grouped = len(names) > 1
+        for name in names if grouped else []:
+            iid = 'group:' + name
+            self.palette.insert('', 'end', iid=iid, text='  ' + name, image=self.group_check(name),
+                                open=self.group_open.get(iid, True), tags=('group',))
+        for lyr in self.schema['layers']:
+            n = counts.get(lyr['id'], 0)
+            parent = 'group:' + sch.group_of(lyr) if grouped else ''
+            self.palette.insert(parent, 'end', iid=lyr['id'], image=self.swatch(lyr),
+                                text='  ' + lyr['name'], values=(n if n else '',))
+        self.palette.tag_configure('group', foreground=TEXT, font=semi(9))
+        if self.mode == 'draw' and self.layer():
+            self.palette.selection_set(self.layer_id)
+        self.root.update_idletasks()
+        self.palette.bind('<<TreeviewSelect>>', self.on_palette_select)
+
+    def update_counts(self):
+        counts = self.counts()
+        for lyr in self.schema['layers']:
+            if self.palette.exists(lyr['id']):
+                n = counts.get(lyr['id'], 0)
+                self.palette.set(lyr['id'], 'n', n if n else '')
+
+    def on_palette_click(self, event):
+        """A click on a row's checkbox turns that feature type (or whole group) off or on."""
+        iid = self.palette.identify_row(event.y)
+        if not iid or self.palette.identify_column(event.x) != '#0':
+            return None
+        if 'image' not in str(self.palette.identify_element(event.x, event.y)):
+            return None
+        box = self.palette.bbox(iid, '#0')
+        if not box:
+            return None
+        # the picture is the checkbox then the symbol; only its first 20 pixels are the checkbox
+        probe = event.x
+        while probe > box[0] and 'image' in str(self.palette.identify_element(probe - 1, event.y)):
+            probe -= 1
+        if event.x - probe > 20:
+            return None
+        if iid.startswith('group:'):
+            ids = [l['id'] for l in self.schema['layers'] if 'group:' + sch.group_of(l) == iid]
+            hide = not all(i in self.hidden for i in ids)
+        else:
+            ids, hide = [iid], iid not in self.hidden
+        layers = {l['id']: l for l in self.schema['layers']}
+        for i in ids:
+            (self.hidden.add if hide else self.hidden.discard)(i)
+            if self.palette.exists(i) and i in layers:
+                self.palette.item(i, image=self.swatch(layers[i]))
+        for g_iid in self.palette.get_children():
+            if g_iid.startswith('group:'):
+                self.palette.item(g_iid, image=self.group_check(g_iid[6:]))
+        if self.selected_feature() and not self.shown(self.selected_feature()):
+            self.selected = None
+        self.redraw()
+        return 'break'
+
+    def on_palette_select(self, event=None):
+        sel = self.palette.selection()
+        if sel and sel[0].startswith('group:'):
+            return
+        if sel and self.doc:
+            if self.mode == 'draw' and sel[0] == self.layer_id:
+                return
+            self.finish_draft()
+            self.layer_id = sel[0]
+            if sel[0] in self.hidden:       # drawing a hidden type would be drawing blind
+                self.hidden.discard(sel[0])
+                self.palette.item(sel[0], image=self.swatch(self.layer(sel[0])))
+            self.set_mode('draw')
+
+    def edit_feature_list(self):
+        self.finish_draft()
+        self.flush_view()
+        result = FeatureListEditor(self.root, self.schema, self.lib.counts_by_layer(), self.start_dir()).run()
+        if not result:
+            return
+        new, id_map = result
+        self.lib.remap_layers(id_map)
+        self.schema = new
+        self.save()
+        self.swatches = {}
+        if not self.layer():
+            self.layer_id = None
+            if self.mode == 'draw':
+                self.set_mode('pan')
+        if self.doc:
+            self.load_view()        # re-reads positions, so a changed arrow length never moves a point
+        self.refresh_palette()
+        self.redraw()
+
+    def project_settings(self):
+        if not self.doc:
+            return
+        while True:
+            dlg = ProjectDialog(self.root, self)
+            result = dlg.run(dlg.first)
+            self.update_title()
+            self.update_georef_banner()
+            if result == 'gcp':
+                self.set_mode('gcp')
+                return
+            if result != 'reopen':
+                return
+
+    # ---------------------------------------------------------------- view
+    def page(self):
+        return self.doc[self.page_index]
+
+    def p2s(self, x, y):
+        return x * self.scale + self.ox, y * self.scale + self.oy
+
+    def s2p(self, x, y):
+        return (x - self.ox) / self.scale, (y - self.oy) / self.scale
+
+    def go_page(self, step):
+        if not self.doc:
+            return
+        new = max(0, min(self.doc.page_count - 1, self.page_index + step))
+        if new != self.page_index:
+            self.finish_draft()
+            self.flush_view()
+            self.page_index = new
+            self.dlist = None
+            self.base_cache = None
+            self.selected = None
+            self.update_georef_banner()
+            self.load_view()
+            self.fit_page()
+
+    def fit_page(self):
+        if not self.doc:
+            return
+        self.root.update_idletasks()
+        r = self.page().rect
+        cw, ch = max(100, self.canvas.winfo_width()), max(100, self.canvas.winfo_height())
+        self.scale = max(MIN_ZOOM, min(MAX_ZOOM, min((cw - 30) / r.width, (ch - 30) / r.height)))
+        self.ox = (cw - r.width * self.scale) / 2 - r.x0 * self.scale
+        self.oy = (ch - r.height * self.scale) / 2 - r.y0 * self.scale
+        self.view_changed()
+
+    def fit_width(self):
+        if not self.doc:
+            return
+        self.root.update_idletasks()
+        r = self.page().rect
+        cw = max(100, self.canvas.winfo_width())
+        top = self.s2p(0, 0)[1]
+        self.scale = max(MIN_ZOOM, min(MAX_ZOOM, (cw - 30) / r.width))
+        self.ox = 15 - r.x0 * self.scale
+        self.oy = min(15 - r.y0 * self.scale, -max(r.y0, top) * self.scale + 15)
+        self.view_changed()
+
+    def zoom_by(self, factor, x=None, y=None):
+        if not self.doc:
+            return
+        if x is None:
+            x, y = self.canvas.winfo_width() / 2, self.canvas.winfo_height() / 2
+        new = max(MIN_ZOOM, min(MAX_ZOOM, self.scale * factor))
+        px, py = self.s2p(x, y)
+        self.scale = new
+        self.ox, self.oy = x - px * new, y - py * new
+        self.view_changed()
+
+    def on_wheel(self, e):
+        self.zoom_by(1.15 if e.delta > 0 else 1 / 1.15, e.x, e.y)
+        return 'break'
+
+    def on_resize(self, event):
+        if self.doc:
+            self.view_changed()
+
+    def view_changed(self):
+        """Instant preview from the cached raster, then a crisp render once things settle."""
+        self.zoom_label.config(text='%d%%' % round(self.scale * 100))
+        if self.doc:
+            self.page_label.config(text='%d / %d' % (self.page_index + 1, self.doc.page_count))
+        first = self.base_cache is None
+        self.draw_base(sharp=first)
+        self.redraw(fast=not first)
+        if self.sharp_job is not None:
+            self.root.after_cancel(self.sharp_job)
+        self.sharp_job = self.root.after(140, self.sharpen)
+
+    def sharpen(self):
+        self.sharp_job = None
+        if self.doc:
+            self.draw_base(sharp=True)
+            self.compose()
+
+    def visible_rect(self):
+        r = self.page().rect
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        x0, y0 = self.s2p(0, 0)
+        x1, y1 = self.s2p(cw, ch)
+        x0, y0, x1, y1 = max(r.x0, x0), max(r.y0, y0), min(r.x1, x1), min(r.y1, y1)
+        return (x0, y0, x1, y1) if x1 - x0 > 1e-6 and y1 - y0 > 1e-6 else None
+
+    def draw_base(self, sharp):
+        c = self.canvas
+        c.delete('base')
+        if not self.doc:
+            return
+        r = self.page().rect
+        ax, ay = self.p2s(r.x0, r.y0)
+        bx, by = self.p2s(r.x1, r.y1)
+        c.create_rectangle(ax - 1, ay - 1, bx + 1, by + 1, fill='white', outline='#b7bdc4', tags=('base', 'pagebg'))
+        vis = self.visible_rect()
+        if vis:
+            try:
+                if sharp:
+                    if self.dlist is None:
+                        self.dlist = self.page().get_displaylist()
+                    pix = self.dlist.get_pixmap(matrix=fitz.Matrix(self.scale, self.scale),
+                                                clip=fitz.Rect(*vis), alpha=False)
+                    img = Image.frombytes('RGB', (pix.width, pix.height), pix.samples)
+                    self.base_cache = (img, vis, self.scale)
+                    shown, place = img, vis
+                else:
+                    img, clip, s = self.base_cache
+                    ix0, iy0 = max(vis[0], clip[0]), max(vis[1], clip[1])
+                    ix1, iy1 = min(vis[2], clip[2]), min(vis[3], clip[3])
+                    shown = None
+                    if ix1 - ix0 > 0.5 / s and iy1 - iy0 > 0.5 / s:
+                        box = (int((ix0 - clip[0]) * s), int((iy0 - clip[1]) * s),
+                               max(int((ix0 - clip[0]) * s) + 1, int(round((ix1 - clip[0]) * s))),
+                               max(int((iy0 - clip[1]) * s) + 1, int(round((iy1 - clip[1]) * s))))
+                        size = (max(1, int(round((ix1 - ix0) * self.scale))),
+                                max(1, int(round((iy1 - iy0) * self.scale))))
+                        shown = img.crop(box)
+                        if shown.size != size:
+                            shown = shown.resize(size, Image.Resampling.BILINEAR)
+                        place = (ix0, iy0, ix1, iy1)
+                self.frame = (shown, place) if shown is not None else None
+            except Exception as exc:
+                self.frame = None
+                c.create_text(ax + 20, ay + 20, text='Could not draw this page: %s' % exc,
+                              fill='#b00020', anchor='nw', tags='base')
+        else:
+            self.frame = None
+        c.tag_lower('base')
+
+    def compose(self, fast=False):
+        """Paint the features, in legend symbology, onto the visible piece of the map."""
+        c = self.canvas
+        c.delete('pic')
+        if not self.doc or not self.frame:
+            return
+        base, place = self.frame
+        sx, sy = self.p2s(place[0], place[1])
+        sx, sy = round(sx), round(sy)
+        layers = {l['id']: l for l in self.schema['layers']}
+        order = {'polygon': 0, 'line': 1, 'slope': 2, 'point': 3}
+        feats = [f for f in self.features if f['page'] == self.page_index and f['layer'] in layers and self.shown(f)]
+        feats.sort(key=lambda f: order[layers[f['layer']]['geometry']])
+        img = base
+        if feats:
+            w, h = base.size
+            painter = symbols.Painter((w, h), self.scale, ss=1 if fast else 2,
+                                      origin=(self.ox - sx, self.oy - sy))
+            pad = 40 + 20 * self.scale
+            for f in feats:
+                pts = [(x * self.scale + self.ox - sx, y * self.scale + self.oy - sy) for x, y in f['pts']]
+                if max(p[0] for p in pts) < -pad or min(p[0] for p in pts) > w + pad or \
+                        max(p[1] for p in pts) < -pad or min(p[1] for p in pts) > h + pad:
+                    continue
+                lyr = layers[f['layer']]
+                painter.feature(lyr, pts, self.label_for(f, lyr), f['id'] == self.selected)
+            over = painter.result()
+            img = base.copy()
+            img.paste(over, (0, 0), over)
+        self.base_photo = ImageTk.PhotoImage(img)
+        c.create_image(sx, sy, image=self.base_photo, anchor='nw', tags=('base', 'pic'))
+        c.tag_lower('pic')
+        c.tag_lower('pagebg')
+
+    # ------------------------------------------------------------- overlay
+    def flat(self, pts):
+        out = []
+        for x, y in pts:
+            sx, sy = self.p2s(x, y)
+            out += [sx, sy]
+        return out
+
+    def label_for(self, f, lyr):
+        """Map label: the slope value on slope arrows, the first text field (e.g. FC number) on points."""
+        geom = lyr['geometry']
+        if geom not in ('slope', 'point'):
+            return ''
+        for fld in lyr['fields']:
+            if geom == 'point' and fld['type'] != 'text':
+                continue
+            val = str(f['attrs'].get(fld['name'], '')).strip()
+            if val:
+                show = fld.get('show') or ''
+                if '{}' in show:
+                    return show.replace('{}', val)[:24]
+                if fld['name'].upper().endswith('PCT') and not val.endswith('%'):
+                    val += '%'
+                return val[:24]
+            if geom == 'slope':
+                break
+        return ''
+
+    def draw_feature(self, f, lyr, tags, selected=False):
+        c = self.canvas
+        col = lyr['color']
+        w = max(2, int(round(lyr['width'] * self.scale))) + (2 if selected else 0)
+        halo = '#ffffff'
+        pts = f['pts']
+        geom = lyr['geometry']
+        if geom == 'point':
+            x, y = self.p2s(*pts[0])
+            r = 6 if not selected else 8
+            c.create_oval(x - r, y - r, x + r, y + r, fill=col, outline=halo, width=2, tags=tags)
+            lab = self.label_for(f, lyr)
+            if lab:
+                self.text(x + r + 4, y, lab, 'w', tags)
+        elif geom == 'slope':
+            xy = self.flat(pts)
+            if len(pts) >= 2 and math.hypot(xy[2] - xy[0], xy[3] - xy[1]) > 1:
+                c.create_line(*xy[:4], fill=halo, width=w + 3, arrow='last', arrowshape=(13, 15, 6), tags=tags)
+                c.create_line(*xy[:4], fill=col, width=w, arrow='last', arrowshape=(11, 13, 5), tags=tags)
+            ax, ay = (xy[0] + xy[-2]) / 2, (xy[1] + xy[-1]) / 2
+            c.create_oval(ax - 4, ay - 4, ax + 4, ay + 4, fill=col, outline=halo, width=1, tags=tags)
+            lab = self.label_for(f, lyr)
+            if lab:
+                mx, my = (xy[0] + xy[-2]) / 2, (xy[1] + xy[-1]) / 2
+                self.text(mx + 8, my - 8, lab, 'sw', tags)
+        elif geom == 'line':
+            if len(pts) >= 2:
+                xy = self.flat(pts)
+                kw = dict(arrow='last', arrowshape=(12, 14, 5)) if symbols.style_of(lyr)['kind'] == 'arrow' else {}
+                c.create_line(*xy, fill=halo, width=w + 2, capstyle='round', joinstyle='round', tags=tags)
+                c.create_line(*xy, fill=col, width=w, capstyle='round', joinstyle='round', tags=tags, **kw)
+        else:
+            if len(pts) >= 3:
+                xy = self.flat(pts)
+                c.create_polygon(*xy, fill=col, outline='', stipple='gray12', tags=tags)
+                c.create_polygon(*xy, fill='', outline=halo, width=w + 2, joinstyle='round', tags=tags)
+                c.create_polygon(*xy, fill='', outline=col, width=w, joinstyle='round', tags=tags)
+
+    def text(self, x, y, text, anchor, tags):
+        c = self.canvas
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            c.create_text(x + dx, y + dy, text=text, anchor=anchor, fill='white',
+                          font=(FONT, 9, 'bold'), tags=tags)
+        c.create_text(x, y, text=text, anchor=anchor, fill='#101010', font=(FONT, 9, 'bold'), tags=tags)
+
+    def redraw(self, fast=False):
+        c = self.canvas
+        c.delete('feat')
+        c.delete('handle')
+        if not self.doc:
+            c.delete('draft')
+            return
+        layers = {l['id']: l for l in self.schema['layers']}
+        self.compose(fast)
+        sel = self.selected_feature()
+        if sel and self.mode == 'select':
+            lyr = layers[sel['layer']]
+            pts = sel['pts']
+            if lyr['geometry'] in ('line', 'polygon'):
+                pairs = list(zip(pts, pts[1:]))
+                if lyr['geometry'] == 'polygon':
+                    pairs.append((pts[-1], pts[0]))
+                for a, b in pairs:
+                    x, y = self.p2s((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                    c.create_oval(x - 4, y - 4, x + 4, y + 4, fill='#ffffff', outline=ACCENT, tags='handle')
+            for k, (x, y) in enumerate(self.p2s(*p) for p in self.handles(sel, lyr)):
+                if lyr['geometry'] == 'slope' and k == 1:    # round handle on the arrow head turns it
+                    c.create_oval(x - 5, y - 5, x + 5, y + 5, fill='#ffffff', outline=ACCENT, width=2, tags='handle')
+                else:
+                    c.create_rectangle(x - 5, y - 5, x + 5, y + 5, fill='white', outline='#0b7fa3', width=2, tags='handle')
+        self.refresh_attr_pane()
+        for i, (px, py, e, n) in enumerate(self.gcps.get(self.page_index, []), 1):
+            x, y = self.p2s(px, py)
+            c.create_line(x - 9, y, x + 9, y, fill='#ff2d95', width=2, tags='feat')
+            c.create_line(x, y - 9, x, y + 9, fill='#ff2d95', width=2, tags='feat')
+            self.text(x + 8, y - 8, 'CP%d' % i, 'sw', 'feat')
+        self.draw_draft()
+
+    def draw_draft(self):
+        c = self.canvas
+        c.delete('draft')
+        lyr = self.layer()
+        if not self.draft or not lyr:
+            return
+        mp = self.snap(*self.mouse)
+        pts = self.draft + [list(mp)]
+        if lyr['geometry'] == 'slope':
+            free = [self.draft[0], list(self.s2p(*self.mouse))]
+            pts = sch.slope_points(sch.slope_anchor(free, lyr),
+                                   (free[1][0] - free[0][0], free[1][1] - free[0][1]), lyr) or free
+        fake = {'pts': pts, 'attrs': {}}
+        geom = lyr['geometry']
+        if geom == 'polygon' and len(pts) < 3:
+            xy = self.flat(pts)
+            c.create_line(*xy, fill=lyr['color'], width=2, tags='draft')
+        else:
+            self.draw_feature(fake, lyr, 'draft')
+        for x, y in (self.p2s(*p) for p in self.draft):
+            c.create_rectangle(x - 3, y - 3, x + 3, y + 3, fill='white', outline=lyr['color'], tags='draft')
+
+    # ------------------------------------------------------------ geometry
+    def snap(self, sx, sy, skip=None):
+        """Screen point -> page point, snapped to a nearby existing vertex when snapping is on."""
+        if self.snap_on.get():
+            best, best_d = None, PICK_PX
+            for f in self.features:
+                if f['page'] != self.page_index or not self.shown(f):
+                    continue
+                for i, (x, y) in enumerate(f['pts']):
+                    if skip and skip == (f['id'], i):
+                        continue
+                    px, py = self.p2s(x, y)
+                    d = math.hypot(px - sx, py - sy)
+                    if d < best_d:
+                        best, best_d = (x, y), d
+            if best:
+                return best
+        return self.s2p(sx, sy)
+
+    def handles(self, f, lyr):
+        """Grab points for a selected feature. A slope arrow has its centre (the point) and its head."""
+        if lyr and lyr['geometry'] == 'slope' and len(f['pts']) == 2:
+            cx, cy = sch.slope_anchor(f['pts'], lyr)
+            (x0, y0), (x1, y1) = f['pts']
+            ln = math.hypot(x1 - x0, y1 - y0) or 1.0
+            reach = max(ln / 2, 18 / self.scale)    # keep the turn handle clear of the centre when zoomed out
+            return [[cx, cy], [cx + (x1 - x0) / ln * reach, cy + (y1 - y0) / ln * reach]]
+        return f['pts']
+
+    def selected_feature(self):
+        return next((f for f in self.features if f['id'] == self.selected), None)
+
+    def pick(self, sx, sy):
+        layers = {l['id']: l for l in self.schema['layers']}
+        best, best_d = None, PICK_PX
+        inside = []
+        for f in self.features:
+            if f['page'] != self.page_index or f['layer'] not in layers or not self.shown(f):
+                continue
+            geom = layers[f['layer']]['geometry']
+            xy = [self.p2s(*p) for p in f['pts']]
+            if geom == 'point':
+                d = math.hypot(xy[0][0] - sx, xy[0][1] - sy) - 3
+            else:
+                segs = list(zip(xy, xy[1:]))
+                if geom == 'polygon':
+                    segs.append((xy[-1], xy[0]))
+                    if point_in_polygon(sx, sy, xy):
+                        inside.append((abs(export.ring_area([list(p) for p in xy])), f))
+                d = min((dist_to_segment(sx, sy, a[0], a[1], b[0], b[1]) for a, b in segs), default=1e9)
+            if d < best_d:
+                best, best_d = f, d
+        if best is None and inside:
+            best = min(inside, key=lambda t: t[0])[1]
+        return best
+
+    def measure(self, pts, closed=False):
+        """Length (m) and area (ha) of page points, or None when not georeferenced."""
+        utm = [self.to_utm(self.page_index, x, y) for x, y in pts]
+        if any(p is None for p in utm) or len(utm) < 2:
+            return None
+        length = export.line_length(utm + ([utm[0]] if closed else []))
+        area = abs(export.ring_area([list(p) for p in utm])) / 10000 if closed and len(utm) >= 3 else 0
+        return length, area
+
+    def resize_slopes(self):
+        """Bring every slope arrow to its feature type's fixed length, keeping spot and direction."""
+        layers = {l['id']: l for l in self.schema['layers']}
+        for f in self.features:
+            lyr = layers.get(f['layer'])
+            if lyr and lyr['geometry'] == 'slope' and len(f['pts']) >= 2:
+                a, b = f['pts'][0], f['pts'][-1]
+                new = sch.slope_points(sch.slope_anchor([a, b], lyr), (b[0] - a[0], b[1] - a[1]), lyr)
+                if new:
+                    f['pts'] = new
+
+    # ---------------------------------------------------------------- undo
+    def checkpoint(self):
+        self.undo_stack.append(json.dumps(self.features))
+        del self.undo_stack[:-100]
+        self.redo_stack = []
+        self.mark_dirty()
+
+    def _restore(self, src, dst):
+        if self.draft:
+            self.draft = None
+            self.redraw()
+            return
+        if not src:
+            return
+        dst.append(json.dumps(self.features))
+        self.features = json.loads(src.pop())
+        if not self.selected_feature():
+            self.selected = None
+        self.attr_for = None        # the pane must show the restored values
+        self.mark_dirty()
+        self.update_counts()
+        self.redraw()
+
+    def undo(self):
+        self._restore(self.undo_stack, self.redo_stack)
+
+    def redo(self):
+        self._restore(self.redo_stack, self.undo_stack)
+
+    # --------------------------------------------------------------- modes
+    def set_mode(self, mode):
+        if mode != 'draw' and self.draft:
+            self.finish_draft()
+        self.mode = mode
+        self.draft = None if mode != 'draw' else self.draft
+        self.pan_btn.config(bg=BTN_ON if mode == 'pan' else PANEL)
+        self.select_btn.config(bg=BTN_ON if mode == 'select' else PANEL)
+        self.text_btn.config(bg=BTN_ON if mode == 'text' else PANEL)
+        if mode in ('select', 'draw'):
+            self.show_tab('Edit')
+        self.text_from = None
+        if mode != 'draw':
+            self.palette.selection_remove(self.palette.selection())
+        if mode != 'select':
+            self.selected = None
+        self.canvas.config(cursor={'pan': 'fleur', 'select': 'arrow', 'text': 'xterm'}.get(mode, 'crosshair'))
+        self.set_status()
+        self.redraw()
+
+    def set_space(self, down):
+        if down != self.space:
+            self.space = down
+            self.canvas.config(cursor='fleur' if down else
+                               {'pan': 'fleur', 'select': 'arrow'}.get(self.mode, 'crosshair'))
+
+    def ask_attrs(self, lyr, attrs, title=None):
+        """Returns the attribute dict, or None if the user cancelled."""
+        if not lyr['fields']:
+            return dict(attrs)
+        return AttrDialog(self.root, lyr, attrs, title).run()
+
+    def add_feature(self, lyr, pts):
+        defaults = {f['name']: f.get('default', '') for f in lyr['fields']}
+        for name, val in self.last_values.get(lyr['id'], {}).items():
+            if name in defaults:
+                defaults[name] = val
+        self.checkpoint()
+        feat = {'id': library.new_id(), 'layer': lyr['id'], 'page': self.page_index,
+                'pts': [[float(x), float(y)] for x, y in pts], 'attrs': {}, 'values': dict(self.pvals),
+                'only': None}
+        self.features.append(feat)
+        self.draft = None
+        self.redraw()
+        attrs = self.ask_attrs(lyr, defaults)
+        if attrs is None:
+            self.features.remove(feat)
+            self.undo_stack.pop()
+        else:
+            feat['attrs'] = attrs
+            # remember pick-list answers so repeated features are quick
+            self.last_values[lyr['id']] = {f['name']: attrs.get(f['name'], '')
+                                           for f in lyr['fields'] if f['choices']}
+        self.update_counts()
+        self.redraw()
+
+    def finish_draft(self, extra=None):
+        lyr = self.layer()
+        if not self.draft or not lyr:
+            self.draft = None
+            return
+        pts = self.draft + ([list(extra)] if extra else [])
+        clean = [pts[0]]
+        for p in pts[1:]:
+            a = self.p2s(*clean[-1])
+            b = self.p2s(*p)
+            if math.hypot(a[0] - b[0], a[1] - b[1]) > 1.5:
+                clean.append(p)
+        need = {'line': 2, 'polygon': 3, 'slope': 2}.get(lyr['geometry'], 1)
+        self.draft = None
+        if len(clean) >= need:
+            if lyr['geometry'] == 'slope':
+                # the drawn line only gives the spot and the direction; the arrow itself is a fixed size
+                clean = sch.slope_points(sch.slope_anchor(clean[:2], lyr),
+                                         (clean[1][0] - clean[0][0], clean[1][1] - clean[0][1]), lyr)
+            self.add_feature(lyr, clean)
+        else:
+            self.redraw()
+
+    # -------------------------------------------------------------- events
+    def on_pan_start(self, e):
+        self.pan_from = (e.x, e.y)
+
+    def on_pan_move(self, e):
+        if self.pan_from and self.doc:
+            dx, dy = e.x - self.pan_from[0], e.y - self.pan_from[1]
+            self.pan_from = (e.x, e.y)
+            self.ox += dx
+            self.oy += dy
+            self.canvas.move('all', dx, dy)
+
+    def on_pan_end(self, e):
+        if self.pan_from:
+            self.pan_from = None
+            self.view_changed()
+
+    def on_press(self, e):
+        self.apply_attr_pane()      # keep anything just typed in the Attributes pane
+        self.canvas.focus_set()
+        if not self.doc:
+            return
+        self.mouse = (e.x, e.y)
+        if self.space or self.mode == 'pan':
+            self.on_pan_start(e)
+            return
+        if self.mode == 'gcp':
+            self.add_gcp(e.x, e.y)
+            return
+        if self.mode == 'text':
+            self.text_from = (e.x, e.y)
+            return
+        if self.mode == 'select':
+            sel = self.selected_feature()
+            if sel:
+                lyr = self.layer(sel['layer'])
+                near = None
+                for i, p in enumerate(self.handles(sel, lyr)):
+                    x, y = self.p2s(*p)
+                    dist = math.hypot(x - e.x, y - e.y)
+                    if abs(x - e.x) <= 7 and abs(y - e.y) <= 7 and (near is None or dist < near[0]):
+                        near = (dist, i)
+                if near:
+                    self.drag_vertex = [sel['id'], near[1], False]
+                    return
+                if lyr and lyr['geometry'] in ('line', 'polygon'):
+                    pts = sel['pts']
+                    n = len(pts) if lyr['geometry'] == 'polygon' else len(pts) - 1
+                    for i in range(n):
+                        a, b = pts[i], pts[(i + 1) % len(pts)]
+                        x, y = self.p2s((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                        if abs(x - e.x) <= 6 and abs(y - e.y) <= 6:
+                            self.checkpoint()
+                            pts.insert(i + 1, list(self.s2p(e.x, e.y)))
+                            self.drag_vertex = [sel['id'], i + 1, True]
+                            self.redraw()
+                            return
+            hit = self.pick(e.x, e.y)
+            if hit and sel and hit['id'] == sel['id']:
+                # pressing on the body of the selected markup: a drag from here moves all of it
+                self.move_from = [e.x, e.y, [list(p) for p in sel['pts']], False]
+                return
+            self.selected = hit['id'] if hit else None
+            self.redraw()
+            if hit:
+                self.move_from = [e.x, e.y, [list(p) for p in hit['pts']], False]
+            return
+        lyr = self.layer()
+        if self.mode != 'draw' or not lyr:
+            return
+        p = list(self.snap(e.x, e.y))
+        geom = lyr['geometry']
+        if geom == 'point':
+            self.add_feature(lyr, [p])
+        elif geom == 'slope':
+            if not self.draft:
+                self.draft = [list(self.s2p(e.x, e.y))]
+                self.press = (e.x, e.y)
+            else:
+                self.finish_draft(self.s2p(e.x, e.y))
+        else:
+            self.draft = (self.draft or []) + [p]
+            self.draw_draft()
+            self.show_measure()
+
+    def on_drag(self, e):
+        self.mouse = (e.x, e.y)
+        if self.pan_from:
+            self.on_pan_move(e)
+        elif self.mode == 'text' and getattr(self, 'text_from', None):
+            self.canvas.delete('draft')
+            self.canvas.create_rectangle(self.text_from[0], self.text_from[1], e.x, e.y, outline=ACCENT,
+                                         fill='#0b6bcb', stipple='gray25', tags='draft')
+        elif self.move_from and self.mode == 'select' and self.selected_feature():
+            x0, y0, start, moved = self.move_from
+            if moved or math.hypot(e.x - x0, e.y - y0) > 5:
+                if not moved:
+                    self.checkpoint()
+                    self.move_from[3] = True
+                dx, dy = (e.x - x0) / self.scale, (e.y - y0) / self.scale
+                self.selected_feature()['pts'] = [[p[0] + dx, p[1] + dy] for p in start]
+                self.redraw(fast=True)
+        elif self.drag_vertex:
+            fid, i, moved = self.drag_vertex
+            f = self.selected_feature()
+            if f and f['id'] == fid:
+                if not moved:
+                    self.checkpoint()
+                    self.drag_vertex[2] = True
+                lyr = self.layer(f['layer'])
+                snap_ok = not (lyr and lyr['geometry'] == 'slope')
+                if lyr and lyr['geometry'] == 'slope' and len(f['pts']) == 2:
+                    mx, my = self.s2p(e.x, e.y)
+                    (x0, y0), (x1, y1) = f['pts']
+                    if i == 0:      # drag the centre: move the point, direction unchanged
+                        f['pts'] = sch.slope_points((mx, my), (x1 - x0, y1 - y0), lyr) or f['pts']
+                    else:           # drag the head: turn it about its point, length stays fixed
+                        anchor = sch.slope_anchor(f['pts'], lyr)
+                        new = sch.slope_points(anchor, (mx - anchor[0], my - anchor[1]), lyr)
+                        if new:
+                            f['pts'] = new
+                    self.redraw(fast=True)
+                    self.show_coords(e)
+                    return
+                f['pts'][i] = list(self.snap(e.x, e.y, skip=(fid, i)) if snap_ok else self.s2p(e.x, e.y))
+                self.redraw(fast=True)
+        elif self.draft:
+            self.draw_draft()
+        self.show_coords(e)
+
+    def on_release(self, e):
+        if self.pan_from:
+            self.on_pan_end(e)
+            return
+        if self.mode == 'text' and getattr(self, 'text_from', None):
+            self.copy_text(self.text_from, (e.x, e.y))
+            self.text_from = None
+            self.canvas.delete('draft')
+            return
+        if self.move_from:
+            moved = self.move_from[3]
+            self.move_from = None
+            if moved:
+                self.redraw()
+            return
+        if self.drag_vertex:
+            self.drag_vertex = None
+            self.redraw()
+            return
+        lyr = self.layer()
+        if self.mode == 'draw' and lyr and lyr['geometry'] == 'slope' and self.draft and self.press:
+            moved = math.hypot(e.x - self.press[0], e.y - self.press[1])
+            self.press = None
+            if moved > 8:   # press-drag-release draws the whole arrow in one go
+                self.finish_draft(self.s2p(e.x, e.y))
+
+    def copy_text(self, a, b):
+        """Copy the PDF text inside a dragged box."""
+        x0, y0 = self.s2p(min(a[0], b[0]), min(a[1], b[1]))
+        x1, y1 = self.s2p(max(a[0], b[0]), max(a[1], b[1]))
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            return
+        try:
+            text = self.page().get_textbox(fitz.Rect(x0, y0, x1, y1)).strip()
+        except Exception:
+            text = ''
+        if text:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.set_status('Copied %d characters.' % len(text))
+        else:
+            self.set_status('No text there. (Scanned maps have pictures of text, not text.)')
+        self.root.after(2500, self.set_status)
+
+    def on_double(self, e):
+        lyr = self.layer()
+        if self.mode == 'draw' and lyr and lyr['geometry'] in ('point', 'slope'):
+            self.on_press(e)     # two quick clicks are two clicks, not a "finish"
+        elif self.mode == 'draw' and self.draft and lyr:
+            self.finish_draft()
+        elif self.mode != 'select':
+            self.on_press(e)
+        elif self.mode == 'select':
+            self.edit_selected()
+
+    def on_right(self, e):
+        if self.mode == 'draw' and self.draft:
+            lyr = self.layer()
+            if lyr and lyr['geometry'] in ('line', 'polygon'):
+                self.finish_draft()
+            else:
+                self.draft = None
+                self.redraw()
+        elif self.mode == 'select':
+            f = self.selected_feature()
+            lyr = self.layer(f['layer']) if f else None
+            if f and lyr and lyr['geometry'] in ('line', 'polygon'):
+                need = 3 if lyr['geometry'] == 'polygon' else 2
+                for i, p in enumerate(f['pts']):
+                    x, y = self.p2s(*p)
+                    if abs(x - e.x) <= 7 and abs(y - e.y) <= 7 and len(f['pts']) > need:
+                        self.checkpoint()
+                        del f['pts'][i]
+                        self.redraw()
+                        return
+
+    def on_motion(self, e):
+        self.mouse = (e.x, e.y)
+        if self.draft:
+            self.draw_draft()
+            self.show_measure()
+        self.show_coords(e)
+
+    def show_coords(self, e):
+        if not self.doc:
+            return
+        x, y = self.s2p(e.x, e.y)
+        en = self.to_utm(self.page_index, x, y)
+        if en:
+            g = geo.pick_georef(self.page_georefs(), x, y)
+            view = g.metres_per_point() / self.scale * 96 / 0.0254      # ground metres per screen metre
+            self.coords.config(text='1:{:,.0f}     E {:,.1f}   N {:,.1f}   UTM {}N  '.format(
+                round(view, -1 if view < 2000 else -2), en[0], en[1], self.effective_zone()))
+        else:
+            self.coords.config(text='not georeferenced  ')
+
+    def show_measure(self):
+        lyr = self.layer()
+        if not lyr or not self.draft or lyr['geometry'] not in ('line', 'polygon'):
+            return
+        pts = self.draft + [list(self.s2p(*self.mouse))]
+        m = self.measure(pts, closed=lyr['geometry'] == 'polygon')
+        if m:
+            if lyr['geometry'] == 'polygon':
+                self.set_status('%s  —  %.2f ha   perimeter %.0f m   (double-click or Enter to close)'
+                                % (lyr['name'].upper(), m[1], m[0]))
+            else:
+                self.set_status('%s  —  %.1f m   (double-click or Enter to finish)' % (lyr['name'].upper(), m[0]))
+
+    def on_escape(self):
+        if self.draft:
+            self.draft = None
+            self.redraw()
+            self.set_status()
+        elif self.mode in ('draw', 'gcp'):
+            self.set_mode('pan')
+        elif self.selected:
+            self.selected = None
+            self.redraw()
+
+    def on_enter(self):
+        if self.mode == 'draw' and self.draft:
+            self.finish_draft()
+            self.set_status()
+        elif self.mode == 'select':
+            self.edit_selected()
+
+    def on_backspace(self):
+        if self.draft:
+            self.draft.pop()
+            if not self.draft:
+                self.draft = None
+            self.redraw()
+
+    def edit_selected(self):
+        f = self.selected_feature()
+        lyr = self.layer(f['layer']) if f else None
+        if not f or not lyr:
+            return
+        if not lyr['fields']:
+            self.set_status('%s has no custom fields to edit.' % lyr['name'])
+            return
+        attrs = self.ask_attrs(lyr, f['attrs'], 'Edit ' + lyr['name'])
+        if attrs is not None and attrs != f['attrs']:
+            self.checkpoint()
+            f['attrs'] = attrs
+            self.attr_for = None
+            self.redraw()
+
+    def delete_selected(self):
+        f = self.selected_feature()
+        if f:
+            self.checkpoint()
+            self.features.remove(f)
+            self.selected = None
+            self.update_counts()
+            self.redraw()
+
+    def add_gcp(self, sx, sy):
+        px, py = self.s2p(sx, sy)
+        existing = self.gcps.get(self.page_index, [])
+        zone = self.effective_zone() or self.settings.get('last_zone') or 11
+        dlg = GcpDialog(self.root, zone, zone_locked=bool(existing) and bool(self.zone))
+        en = dlg.run(dlg.first)
+        if en:
+            self.zone = en[2]          # control points are typed in this zone
+            self.settings['last_zone'] = en[2]
+            self.gcps.setdefault(self.page_index, []).append([px, py, en[0], en[1]])
+            self.view_force = True      # every markup on this page gets its position from the new fit
+            self.mark_dirty()
+        self.set_mode('pan')
+        self.update_georef_banner()
+        self.project_settings()
+
+    # ---------------------------------------------------------------- help
+    def show_help(self):
+        text = (
+            'MARKING UP A MAP\n'
+            '1.  Open PDF. For a logging plan map, enter the block, CP and licence when asked.\n'
+            '2.  Click a feature in the list on the left, then draw it on the map.\n'
+            '       Point: one click.     Line / polygon: click each corner; double-click or Enter to finish.\n'
+            '       Slope arrow: draw a short line pointing downslope. It becomes one point at the\n'
+            '       middle of the line, turned to that direction.\n'
+            '3.  There is nothing to save: every change goes into the library straight away.\n'
+            '4.  Share export makes one ZIP to send to the office.\n\n'
+            'THE LIBRARY\n'
+            'Markups are stored by their position on the ground, not on one PDF. Open any other map of\n'
+            'the same place and they are already there. The box above the feature list chooses whether to\n'
+            'show everything, only what was drawn on this map, or only the current block. Click the ● beside\n'
+            'a feature type or group to hide it. Select a markup and press M to keep it on this map only.\n\n'
+            'Inventory lists every markup by the PDF it was drawn on, to export, back up or delete in bulk.\n\n'
+            'BRINGING SHAPES IN AND OUT\n'
+            'File › Import takes shapefiles, KML/KMZ and other Glyph libraries. File › Export makes the\n'
+            'office ZIP (GeoPackage, shapefiles, KMZ) or a KMZ on its own.\n\n'
+            'MOVING AROUND\n'
+            'Mouse wheel zooms at the cursor. Middle button or Space + drag pans in any tool. PgUp/PgDn\n'
+            'change page. Copy text: drag a box around text on the PDF.\n\n'
+            'CHANGING A MARKUP\n'
+            'Edit tab › Select, then click it. The Attributes pane on the right shows its feature type,\n'
+            'attributes, block and job values; change any of them there. Drag the markup to move it.\n\n'
+            'FIXING THINGS\n'
+            'Ctrl+Z undoes. Backspace removes the last point while drawing; Esc cancels. Select / edit:\n'
+            'drag squares to move points, drag a small circle to add one, right-click a square to remove\n'
+            'it. Enter edits attributes, Del deletes.')
+        dlg = Dialog(self.root, 'How to use Glyph')
+        tk.Label(dlg.body, text=text, bg=BG, fg='#2b3138', font=(FONT, 10), justify='left').pack()
+        make_button(dlg.buttons, 'Close', dlg.cancel, True, padx=24).pack(side='right')
+        dlg.run()
+
+    def show_about(self):
+        dlg = Dialog(self.root, 'About Glyph')
+        p = dlg.body
+        self.logo_big = self.logo(96)
+        if self.logo_big:
+            tk.Label(p, image=self.logo_big, bg=BG).pack(pady=(4, 10), padx=60)
+        tk.Label(p, text='Glyph', font=semi(22), bg=BG, fg=TEXT).pack()
+        tk.Label(p, text='Version %s' % VERSION, font=semi(11), bg=BG, fg=ACCENT).pack(pady=(2, 2))
+        tk.Label(p, text='PDF viewer and logging plan markup', font=(FONT, 10), bg=BG, fg=MUTED).pack(pady=(0, 14))
+        tk.Frame(p, height=1, bg=LINE).pack(fill='x', pady=(0, 14))
+        tk.Label(p, text='ATLAS Projects', font=semi(13), bg=BG, fg=TEXT).pack()
+        tk.Label(p, text='Justin Fedick', font=(FONT, 10), bg=BG, fg='#3b424a').pack(pady=(0, 14))
+        where = 'Installed' if updater.is_installed_copy() else ('Running from ' + os.path.dirname(
+            os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__)))
+        info = '%s\nLibrary: %s\nMarkups in library: %d' % (where, self.lib.path, len(self.lib.live()))
+        tk.Label(p, text=info, font=(FONT, 9), bg=BG, fg=MUTED, justify='center', wraplength=420).pack()
+        make_button(dlg.buttons, 'Close', dlg.cancel, True, padx=24).pack(side='right')
+        make_button(dlg.buttons, 'Check for updates', lambda: (dlg.cancel(), self.check_updates(silent=False))).pack(
+            side='right', padx=(0, 8))
+        dlg.run()
+
+def main():
+    root = tk.Tk()
+    resolve_fonts(root)
+    Glyph(root)
+    root.mainloop()
+
+
+if __name__ == '__main__':
+    main()

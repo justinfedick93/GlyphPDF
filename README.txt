@@ -144,7 +144,7 @@ that file. Opening a PDF from Explorer adds a tab to a window that is already op
 
 THE MARKUP LIST
 Sort above the list orders it A to Z, by points, lines and areas, or most used first; or drag
-a type or group up or down. Block and reserves start at the bottom. The order is also the
+a type or group up or down. Block and reserves stay at the bottom unless you move them. The order is also the
 drawing order: among points, lines and areas alike, what is higher in the list is on top.
 
 THE DOCUMENT VIEW

@@ -419,7 +419,7 @@ def arrange(schema, how, counts=None):
         totals[group_of(l)] = totals.get(group_of(l), 0) + counts.get(l['id'], 0)
     keys = {'name': lambda l: (group_of(l).lower() == BOTTOM.lower(), group_of(l).lower(), l['name'].lower()),
             'kind': lambda l: (rank[group_of(l)], kinds[l['geometry']], l['name'].lower()),
-            'used': lambda l: (-totals[group_of(l)], rank[group_of(l)], -counts.get(l['id'], 0), l['name'].lower())}
+            'used': lambda l: (group_of(l).lower() == BOTTOM.lower(), -totals[group_of(l)], rank[group_of(l)], -counts.get(l['id'], 0), l['name'].lower())}
     out['layers'].sort(key=keys[how])
     return out
 

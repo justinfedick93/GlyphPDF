@@ -2088,7 +2088,8 @@ class Glyph:
                     self.lidar_say(err)
                 else:
                     self.show_lidar(fid, found)
-        self.in_background(lambda: lidar.slope_at(lon, lat), done)
+        folder = self.settings.get('terrain_folder') or None
+        self.in_background(lambda: lidar.slope_at(lon, lat, folder), done)
 
     def arrow_azimuth(self, f):
         a, b = (self.to_utm(self.page_index, *p) for p in (f['pts'][0], f['pts'][-1]))
@@ -2117,7 +2118,7 @@ class Glyph:
         if azimuth is not None and steepest >= 3 and abs((azimuth - down + 180) % 360 - 180) > 5:
             make_button(row, 'Use and turn arrow', lambda: self.use_lidar(fid, steepest, found['downhill']),
                         padx=9, pady=4).pack(side='left', padx=(6, 0))
-        tk.Label(self.lidar_box, text='A suggestion over about 25 m, not a survey.\n' + lidar.CREDIT, bg=PANEL2, fg=MUTED,
+        tk.Label(self.lidar_box, text='A suggestion over about 25 m, not a survey.\nFrom ' + found.get('source', 'lidar') + '.', bg=PANEL2, fg=MUTED,
                  font=(FONT, 8), justify='left', anchor='w', wraplength=250).pack(fill='x')
 
     def use_lidar(self, fid, percent, turn=None):
@@ -3345,7 +3346,23 @@ class Glyph:
         look = tk.BooleanVar(value=bool(self.settings.get('lidar_auto')))
         check(look, 'Look up lidar slope for every arrow',
               'Shows a suggestion when an arrow is drawn or selected; you still choose it.\n'
-              'Sends the arrow\'s position to the Natural Resources Canada terrain service.')
+              'Where your own files have no terrain, its position is sent to the federal and BC lidar services.')
+        row = tk.Frame(b, bg=BG)
+        row.pack(anchor='w', pady=(0, 10))
+        dlg.label(row, 'Your own terrain files').pack(side='left', padx=(0, 10))
+        folder = tk.StringVar(value=self.settings.get('terrain_folder', ''))
+        dlg.entry(row, folder, 34).pack(side='left', ipady=3)
+
+        def choose():
+            picked = filedialog.askdirectory(parent=dlg, title='Folder of bare-earth GeoTIFF files', mustexist=True)
+            if picked:
+                folder.set(os.path.normpath(picked))
+                good, bad = lidar.own_files(folder.get())
+                note.config(text='%d terrain file%s ready.%s' % (len(good), '' if len(good) == 1 else 's',
+                                                                 ' %d cannot be read.' % bad if bad else ''))
+        make_button(row, 'Choose…', choose).pack(side='left', padx=(6, 0))
+        note = dlg.label(b, 'Bare-earth elevation GeoTIFFs (UTM or BC Albers), used before any public lidar.', fg=MUTED, font=(FONT, 9))
+        note.pack(anchor='w', pady=(0, 10))
         check(auto, 'Update automatically',
               'On: new versions download in the background and install when you close GlyphPDF.\n'
               'Windows asks for administrator approval. Off: GlyphPDF asks before downloading.')
@@ -3363,6 +3380,7 @@ class Glyph:
             self.settings['snap'] = bool(snap.get())
             self.settings['auto_update'] = bool(auto.get())
             self.settings['lidar_auto'] = bool(look.get())
+            self.settings['terrain_folder'] = folder.get().strip()
             self.settings['update_every'] = next(k for k, v in self.EVERY_NAMES.items() if v == every.get())
             self.settings.pop('check_updates', None)        # replaced by the two settings above
             self.settings['update_url'] = url.get().strip()

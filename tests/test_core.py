@@ -11,7 +11,7 @@ import unittest
 import zipfile
 
 import maps
-from PIL import Image
+from PIL import Image, TiffImagePlugin
 
 import checks
 import export
@@ -245,6 +245,8 @@ def terrain(percent, downhill, lon, lat, hole=None):
     head[600:624] = struct.pack('<3d', 1, 1, 0)
     head[700:748] = struct.pack('<6d', 0, 0, 0, left, top, 0)
     blobs = {}
+    px, py = lidar.CANADA.fwd(lon, lat)
+    near = {int(top - py + d) // 512 * wide + int(px - left + e) // 512 for d in (-20, 20) for e in (-20, 20)}
 
     def blob(i):
         if i not in blobs:
@@ -269,39 +271,74 @@ def terrain(percent, downhill, lon, lat, hole=None):
         if start >= 10 ** 9:
             return blob((start - 10 ** 9) // 10 ** 7)[:length]
         if start >= 10 ** 8:
-            return struct.pack('<I', len(blob((start - 10 ** 8) // 4)))
+            first = (start - 10 ** 8) // 4
+            return b''.join(struct.pack('<I', len(blob(i)) if i in near else 0) for i in range(first, first + length // 4))
         if start >= 10 ** 6:
-            return struct.pack('<Q', 10 ** 9 + (start - 10 ** 6) // 8 * 10 ** 7)
+            first = (start - 10 ** 6) // 8
+            return b''.join(struct.pack('<Q', 10 ** 9 + i * 10 ** 7) for i in range(first, first + length // 8))
         return bytes(head[start:start + length])
     return get
 
 
-class Lidar(unittest.TestCase):
+def nothing(url):
+    return {'features': []}
+
+
+def own_terrain(path, epsg, left, top, height, cell=1.0, size=(300, 260), dtype='F', **save):
+    """A GeoTIFF like an office would have. `height(x, y)` in its own coordinates."""
+    img = Image.new(dtype, size)
+    for c in range(size[0]):
+        for r in range(size[1]):
+            img.putpixel((c, r), height(left + (c + 0.5) * cell, top - (r + 0.5) * cell))
+    tags = TiffImagePlugin.ImageFileDirectory_v2()
+    tags[33550], tags[33922] = (cell, cell, 0.0), (0.0, 0.0, 0.0, float(left), float(top), 0.0)
+    tags[34735] = (1, 1, 0, 2, 1024, 0, 1, 1, 3072, 0, 1, epsg)
+    tags.tagtype[34735] = 3
+    tags[42113] = '-9999'
+    img.save(path, 'TIFF', tiffinfo=tags, **save)
+
+
+class Lidar(Folder):
     HERE = (-118.385, 51.632)
 
     def setUp(self):
-        lidar._cache.clear()
-        lidar._heads.clear()
+        super().setUp()
+        lidar.forget()
 
     def test_slope_and_direction(self):
         for percent, down in ((64, 135), (30, 350), (12, 90)):
-            self.setUp()
-            got = lidar.slope_at(*self.HERE, terrain(percent, down, *self.HERE))
+            lidar.forget()
+            got = lidar.slope_at(*self.HERE, get=terrain(percent, down, *self.HERE), ask=nothing)
             self.assertAlmostEqual(got['percent'], percent, delta=0.1)
             self.assertLess(abs((got['downhill'] - down + 180) % 360 - 180), 0.2)
             self.assertAlmostEqual(lidar.slope_along(got, down), -percent, delta=0.1)
 
     def test_never_guesses_where_there_is_no_data(self):
-        for hole in (lambda e, n: True, lambda e, n: e > -4):
-            self.setUp()
+        cases = [terrain(50, 90, *self.HERE, hole=lambda e, n: True), terrain(50, 90, *self.HERE, hole=lambda e, n: e > -4),
+                 terrain(0, 90, *self.HERE), lambda url, start, length: b'']
+        for get in cases:                               # empty, half empty, a gap filled in flat, no file at all
+            lidar.forget()
             with self.assertRaises(lidar.NoLidar):
-                lidar.slope_at(*self.HERE, terrain(50, 90, *self.HERE, hole=hole))
-        self.setUp()
-        with self.assertRaises(lidar.NoLidar):                      # a gap filled in flat is not a 0% slope
-            lidar.slope_at(*self.HERE, terrain(0, 90, *self.HERE))
-        self.setUp()
-        with self.assertRaises(lidar.NoLidar):
-            lidar.slope_at(*self.HERE, lambda url, start, length: b'')
+                lidar.slope_at(*self.HERE, get=get, ask=nothing)
+
+    def test_own_files_come_first(self):
+        none = lambda url, start, length: b''
+        for k, (epsg, proj) in enumerate(((26911, geo.utm(11)), (3005, geo.projection_from_epsg(3005)[0]), (2955, geo.utm(11)))):
+            for save in ({}, {'compression': 'tiff_lzw'}, {'compression': 'tiff_adobe_deflate'}):
+                lidar.forget()
+                folder = self.path('t%d%s' % (k, len(str(save))))
+                os.makedirs(folder)
+                x, y = proj.fwd(*self.HERE)
+                left, top = int(x) - 150, int(y) + 130
+                own_terrain(os.path.join(folder, 'dem.tif'), epsg, left, top, lambda ex, ny: 900 - 0.4 * (ex - x), **save)
+                with open(os.path.join(folder, 'notes.tif'), 'wb') as f:
+                    f.write(b'not terrain')
+                self.assertEqual([len(lidar.own_files(folder)[0]), lidar.own_files(folder)[1]], [1, 1])
+                got = lidar.slope_at(*self.HERE, folder=folder, get=none, ask=nothing)
+                self.assertAlmostEqual(got['percent'], 40, delta=0.1)
+                east = 90 + (0 if epsg != 3005 else got['downhill'] - 90)       # Albers north is turned a few degrees
+                self.assertLess(abs(east - 90), 6)
+                self.assertIn('dem.tif', got['source'])
 
 
 if __name__ == '__main__':

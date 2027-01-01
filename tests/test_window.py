@@ -68,7 +68,7 @@ class Window(unittest.TestCase):
     def test_1_draw_fill_in_and_suggest(self):
         f = self.draw('Slope Arrow', (400, 300), (420, 300))
         real = lidar.slope_at
-        lidar.slope_at = lambda lon, lat: {'percent': 47.2, 'downhill': 180.0, 'rough': 0.2, 'a': 0.0, 'b': 0.472}
+        lidar.slope_at = lambda lon, lat, folder=None: {'percent': 47.2, 'downhill': 180.0, 'rough': 0.2, 'a': 0.0, 'b': 0.472}
         try:
             self.app.ask_lidar(f['id'])
             self.pump(0.6)

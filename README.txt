@@ -154,11 +154,14 @@ numbers, outlines that cross themselves and markups drawn twice. Show on map jum
 one. You can always send anyway. Share > Check Markups runs it at any time.
 
 SLOPE FROM LIDAR
-Select a slope arrow and choose Suggest from lidar. GlyphPDF fetches the bare-earth
-terrain around it (Natural Resources Canada, 1 m or 2 m, needs internet), fits the ground
-over about 25 m, and offers the steepest percent and its direction. Nothing is filled
-in until you choose it. Not every area has lidar. Preferences can look it up for every
-arrow; the arrow's position is then sent to that federal service each time.
+Select a slope arrow and choose Suggest from lidar. GlyphPDF fits the bare-earth
+ground over about 25 m and offers the steepest percent and its direction. Nothing is
+filled in until you choose it, and where there is no lidar it says so.
+It looks first in your own terrain files (Preferences: a folder of bare-earth
+GeoTIFFs in NAD83 UTM, BC Albers or Canada Atlas), then in the public lidar of Natural
+Resources Canada, then LidarBC. Public lidar needs internet and covers only part of
+BC; the arrow's position is sent to those services. Preferences can look it up for
+every arrow.
 
 IMPORTING
 Shapefile (needs its .prj; NAD83/WGS84 UTM, BC Albers or lon/lat), KML, KMZ.

@@ -203,6 +203,8 @@ def projection_from_epsg(code):
         return utm(_CSRS_UTM[code]), 'NAD83(CSRS) UTM zone %dN' % _CSRS_UTM[code]
     if code in (3005, 3153):
         return Albers(-126.0, 45.0, 50.0, 58.5, 1000000.0, 0.0), 'BC Albers'
+    if code in (3978, 3979):
+        return LambertConic(-95.0, 49.0, 49.0, 77.0), 'Canada Atlas Lambert'
     if code in (3857, 900913, 102100, 102113):
         return WebMercator(), 'Web Mercator'
     return None, None

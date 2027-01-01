@@ -233,7 +233,7 @@ def tilted(percent, downhill, lon, lat):
     t = math.radians(downhill)
 
     def get(url):
-        box = url.split('BOUNDINGBOX=')[1].split('&')[0].replace('%2C', ',').split(',')
+        box = url.split('BOUNDINGBOX=')[1].split('&')[0].split(',')
         x0, y0, x1, y1 = (int(v) for v in box[:4])
         img = Image.new('F', (x1 - x0, y1 - y0))
         for r in range(img.height):

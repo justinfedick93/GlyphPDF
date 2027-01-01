@@ -7,7 +7,6 @@ are fetched. The answer is a suggestion for the tech to confirm, never a survey.
 import io
 import math
 import urllib.error
-import urllib.parse
 import urllib.request
 
 from PIL import Image
@@ -29,10 +28,9 @@ class NoLidar(ValueError):
 def request_url(x, y, reach):
     x0, y0, x1, y1 = (math.floor(x - reach), math.floor(y - reach), math.ceil(x + reach), math.ceil(y + reach))
     crs = 'urn:ogc:def:crs:EPSG::3979'
-    return SERVICE + '?' + urllib.parse.urlencode({
-        'SERVICE': 'WCS', 'VERSION': '1.1.1', 'REQUEST': 'GetCoverage', 'FORMAT': 'image/geotiff', 'IDENTIFIER': 'dtm',
-        'BOUNDINGBOX': '%d,%d,%d,%d,%s' % (x0, y0, x1, y1, crs), 'GRIDBASECRS': crs, 'GRIDCS': 'urn:ogc:def:cs:OGC:0.0:Grid2dSquareCS',
-        'GRIDTYPE': 'urn:ogc:def:method:WCS:1.1:2dSimpleGrid', 'GRIDORIGIN': '%d,%d' % (x0, y1), 'GRIDOFFSETS': '1,-1'})
+    # the service refuses this request when : , and / are percent-encoded, so it is written out plainly
+    return (SERVICE + '?SERVICE=WCS&VERSION=1.1.1&REQUEST=GetCoverage&FORMAT=image/geotiff&IDENTIFIER=dtm'
+            '&BOUNDINGBOX=%d,%d,%d,%d,%s&GRIDBASECRS=%s&GRIDOFFSETS=1,-1' % (x0, y0, x1, y1, crs, crs))
 
 
 def fetch(url):

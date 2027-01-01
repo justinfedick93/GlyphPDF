@@ -228,7 +228,8 @@ shows up in "Add or remove programs". Uninstalling never touches the shape
 library in Documents.
 
 Updates come from the GitHub repository's Releases. config.json points at
-   https://github.com/justinfedick93/GlyphPDF/releases/latest/download/latest.json
+   https://updates.atlasendeavour.ca/glyphpdf/latest.json
+which forwards to latest.json in the newest release.
 Each installed copy checks that address as set in Preferences, downloads a newer
 version's installer and refuses it unless its sha256 matches. When GlyphPDF closes
 the installer runs: Windows asks for administrator approval and the program is

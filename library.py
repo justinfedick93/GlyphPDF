@@ -12,6 +12,8 @@ Design goals, in order: never lose work, never corrupt, stay readable.
   file ever fails its check, the newest good backup is opened instead.
 * Every feature has its own id and a modified time, and deletions are kept as
   tombstones, so two copies of a library can be merged without duplicates.
+* Several windows can work in one library. Before writing, a window takes a
+  short lock and brings in whatever the others saved since it last looked.
 """
 import copy
 import datetime
@@ -29,6 +31,8 @@ FORMAT = 'glyph-library'
 EXT = '.glyphlib'
 BACKUP_EVERY = 300        # seconds between backup copies
 BACKUP_KEEP = 40
+LOCK_WAIT = 6.0           # seconds to wait for another window's save
+LOCK_STALE = 30.0         # a lock this old was left by a crash
 
 
 def new_id():
@@ -65,7 +69,7 @@ def _read_file(path):
     except ValueError:
         raise ValueError('the file is incomplete or damaged')
     if not isinstance(outer, dict) or outer.get('format') != FORMAT:
-        raise ValueError('this is not a Glyph library')
+        raise ValueError('this is not a GlyphPDF library')
     payload = outer.get('payload')
     if not isinstance(payload, str) or _checksum(payload) != outer.get('checksum'):
         raise ValueError('the file failed its integrity check')
@@ -73,6 +77,56 @@ def _read_file(path):
     if not isinstance(data, dict) or not isinstance(data.get('features'), dict):
         raise ValueError('the file has no feature table')
     return data
+
+
+def _stamp(path):
+    """Changes whenever the file is rewritten; None when it does not exist."""
+    try:
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_size
+    except FileNotFoundError:
+        return None
+
+
+def _patiently(job, tries=20):
+    """Windows briefly refuses a file that another window is reading or replacing."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return job()
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.05)
+
+
+class _Lock:
+    """One writer at a time, through a lock file beside the library."""
+
+    def __init__(self, path):
+        self.path = path + '.lock'
+
+    def __enter__(self):
+        end = time.time() + LOCK_WAIT
+        while True:
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return self
+            except (FileExistsError, PermissionError):
+                try:
+                    if time.time() - os.stat(self.path).st_mtime > LOCK_STALE:
+                        os.remove(self.path)
+                        continue
+                except OSError:
+                    pass
+                if time.time() > end:
+                    raise OSError('another window is still saving this library')
+                time.sleep(0.05)
+
+    def __exit__(self, *exc):
+        try:
+            _patiently(lambda: os.remove(self.path))
+        except OSError:
+            pass
 
 
 class Library:
@@ -85,6 +139,9 @@ class Library:
         self.recovered_from = None      # set when a backup had to be used
         self.problem = None
         self._last_backup = 0.0
+        self._seen = None               # stamp of the file as last read or written here
+        self._base = {}                 # feature list and map records at that moment
+        self.absorbed = False           # a sync changed something; the window should refresh
 
     # ------------------------------------------------------------ files
     @property
@@ -110,8 +167,10 @@ class Library:
                 return lib
             lib.problem = 'the library file is missing'
         else:
+            lib._seen = _stamp(path)
             try:
-                lib._adopt(_read_file(path))
+                lib._adopt(_patiently(lambda: _read_file(path)))
+                lib._remember()
                 return lib
             except (OSError, ValueError) as exc:
                 lib.problem = str(exc)
@@ -145,26 +204,29 @@ class Library:
 
     def save(self):
         """Atomic save with a rolling backup. Raises OSError when the disk refuses."""
-        payload = json.dumps(self.data, separators=(',', ':'), ensure_ascii=False)
-        text = json.dumps({'format': FORMAT, 'version': 1, 'saved': now(),
-                           'checksum': _checksum(payload), 'payload': payload}, ensure_ascii=False)
-        folder = os.path.dirname(self.path) or '.'
-        os.makedirs(folder, exist_ok=True)
-        tmp = '%s.%s.tmp' % (self.path, uuid.uuid4().hex[:8])
-        try:
-            with open(tmp, 'w', encoding='utf-8') as handle:
-                handle.write(text)
-                handle.flush()
-                os.fsync(handle.fileno())
-            _read_file(tmp)                      # prove what was written can be read back
-            self._backup_current()
-            os.replace(tmp, self.path)
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+        os.makedirs(os.path.dirname(self.path) or '.', exist_ok=True)
+        with _Lock(self.path):
+            self.sync()
+            payload = json.dumps(self.data, separators=(',', ':'), ensure_ascii=False)
+            text = json.dumps({'format': FORMAT, 'version': 1, 'saved': now(),
+                               'checksum': _checksum(payload), 'payload': payload}, ensure_ascii=False)
+            tmp = '%s.%s.tmp' % (self.path, uuid.uuid4().hex[:8])
+            try:
+                with open(tmp, 'w', encoding='utf-8') as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                _read_file(tmp)                      # prove what was written can be read back
+                self._backup_current()
+                _patiently(lambda: os.replace(tmp, self.path))
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+            self._seen = _stamp(self.path)
+            self._remember()
         self.dirty = False
 
     def _backup_current(self):
@@ -186,6 +248,52 @@ class Library:
                 os.remove(old)
         except (OSError, ValueError):
             pass
+
+    # ------------------------------------------------- several windows
+    def _remember(self):
+        self._base = {'schema': copy.deepcopy(self.data['schema']), 'docs': copy.deepcopy(self.data['docs'])}
+
+    def sync(self):
+        """Bring in what another window saved. Newest edit of each markup wins. True if anything changed."""
+        stamp = _stamp(self.path)
+        if stamp is None or stamp == self._seen:
+            return False
+        try:
+            data = _patiently(lambda: _read_file(self.path))
+        except FileNotFoundError:
+            return False
+        except ValueError:          # damaged on disk: what is in memory is the good copy
+            self._seen, self.dirty = stamp, True
+            return False
+        theirs = Library(self.path)
+        theirs._adopt(data)
+        was_dirty = self.dirty
+        before = (self.data['schema'], self.data['features'], self.data['docs'])
+        mine_schema, mine_docs = self.data['schema'], self.data['docs']
+        base_docs = self._base.get('docs', {})
+        docs = copy.deepcopy(theirs.data['docs'])
+        for fp, d in mine_docs.items():         # a map record changed here outranks the one on disk
+            if fp not in docs or d != base_docs.get(fp):
+                docs[fp] = copy.deepcopy(d)
+        merged = Library(self.path)
+        merged.data = copy.deepcopy(self.data)
+        if mine_schema == self._base.get('schema'):     # feature list untouched here: use the one on disk
+            keep = merged.data
+            merged.data = theirs.data
+            other = Library(self.path)
+            other.data = keep
+        else:
+            other = theirs
+        merged.merge(other)
+        for key in ('schema', 'features'):
+            self.data[key] = merged.data[key]
+        self.data['docs'] = docs
+        self._seen = stamp
+        self._base = {'schema': copy.deepcopy(theirs.data['schema']), 'docs': copy.deepcopy(theirs.data['docs'])}
+        self.dirty = was_dirty
+        changed = before != (self.data['schema'], self.data['features'], self.data['docs'])
+        self.absorbed = self.absorbed or changed
+        return changed
 
     # --------------------------------------------------------- contents
     @property

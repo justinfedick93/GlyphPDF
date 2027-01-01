@@ -1,10 +1,10 @@
-GLYPH - PDF viewer and logging plan markup tool, with a shared shape library
+GLYPHPDF - PDF viewer and logging plan markup tool, with a shared shape library
 ATLAS Projects / Justin Fedick
 
 BUILD
 Double-click Build_EXE.cmd on Windows with Python 3 installed.
-The result is dist\Glyph.exe. Techs get the installer, Glyph_Setup.exe (see below).
-Install_Shell_Integration.cmd adds "Open with Glyph" to the right-click menu
+The result is dist\GlyphPDF.exe. Techs get the installer, GlyphPDF_Setup.exe (see below).
+Install_Shell_Integration.cmd adds "Open with GlyphPDF" to the right-click menu
 for PDFs (it does not change the default PDF program).
 
 WHAT IT DOES
@@ -12,7 +12,7 @@ WHAT IT DOES
 - Marks up logging plan maps with your legend's feature types and symbols.
 - Keeps every markup in a shape library by its position on the ground, so it
   shows on every georeferenced map that overlaps it.
-- Imports shapefiles, KML/KMZ and other Glyph libraries.
+- Imports shapefiles, KML/KMZ and other GlyphPDF libraries.
 - Exports one ZIP for the office: a GeoPackage per geodatabase (exact field
   names), shapefiles, a KMZ, and the markups as a small library to merge.
 
@@ -33,7 +33,7 @@ Built not to corrupt:
   automatically and the damaged file is set aside, not deleted.
   File > Library > Restore from a backup goes back by hand.
 - Markups have their own ids and edit times, so two copies of a library merge
-  cleanly: File > Import > Glyph library. Newest edit wins, nothing doubles up.
+  cleanly: File > Import > GlyphPDF library. Newest edit wins, nothing doubles up.
 Limit: it is one writer at a time. Two people saving to the same file in a
 shared folder will overwrite each other; have each tech send an export and
 merge them instead.
@@ -71,10 +71,10 @@ PREFERENCES
 Setup > Preferences, per computer: show the full attribute table for the
 selected markup (off by default, so a tech sees only what they fill in),
 snapping, updates, and the update address. "Update automatically" (on by default)
-downloads new versions in the background and installs them when Glyph closes;
-with it off, Glyph asks first. Glyph checks every time it is launched, every
+downloads new versions in the background and installs them when GlyphPDF closes;
+with it off, GlyphPDF asks first. GlyphPDF checks every time it is launched, every
 hour, every day, every week or never.
-Help > About shows the version, where Glyph is installed and which library is
+Help > About shows the version, where GlyphPDF is installed and which library is
 in use.
 
 CHANGING A MARKUP
@@ -99,7 +99,7 @@ Click a feature in the list, then draw.
                       size of the ones printed on the plan. Its angle is
                       0 = north, 90 = east, clockwise, from UTM grid north.
      Line / polygon   click each corner; double-click, Enter or right-click ends
-The only question Glyph asks is the block name, once per map. A markup just
+The only question GlyphPDF asks is the block name, once per map. A markup just
 drawn shows in the Attributes pane, where its own fields (Slope %, FC number...)
 can be filled in then or later. The block name is stamped on every markup drawn
 on the map; change it under Map Settings. Licence, CP and FDU are not asked and
@@ -131,33 +131,39 @@ FEATURE LISTS AND GROUPS
 Feature list > edit > Save list to file (.gfl), ticking only the groups a tech
 needs. They load it with Feature list > Load list from file (replace or add).
 
+OPENING PDFS FROM WINDOWS
+Right-click a PDF > Open with GlyphPDF (Windows 11: under "Show more options"), or
+Open with > GlyphPDF. Each PDF opens in its own window. All windows share the one
+library: each save brings in what the others saved, and a window picks up their
+markups when you click back into it.
+
 INSTALLING AND UPDATES
-Installing: give a new tech Glyph_Setup.exe from the newest GitHub release. It
-is a normal installer wizard that installs into C:\Program Files\Glyph for
+Installing: give a new tech GlyphPDF_Setup.exe from the newest GitHub release. It
+is a normal installer wizard that installs into C:\Program Files\GlyphPDF for
 everyone on the computer, so Windows asks for administrator approval. It adds
-Start Menu and optional Desktop shortcuts and "Open with Glyph" for PDFs, and
+Start Menu and optional Desktop shortcuts and "Open with GlyphPDF" for PDFs, and
 shows up in "Add or remove programs". Uninstalling never touches the shape
 library in Documents.
 
 Updates come from the GitHub repository's Releases. config.json points at
    https://github.com/justinfedick93/GlyphPDF/releases/latest/download/latest.json
 Each installed copy checks that address as set in Preferences, downloads a newer
-version's installer and refuses it unless its sha256 matches. When Glyph closes
+version's installer and refuses it unless its sha256 matches. When GlyphPDF closes
 the installer runs: Windows asks for administrator approval and the program is
-replaced. Glyph opens again if you chose "Close and update now". If approval is refused, the current
+replaced. GlyphPDF opens again if you chose "Close and update now". If approval is refused, the current
 version stays (it has to be started again by hand) and the update is offered
 again next time.
 
 To release a new version:
 1. Change VERSION near the top of app.py to a higher number and commit it to
    the main branch (this can be done in GitHub's web editor).
-2. GitHub builds Glyph.exe and the installer on a Windows machine and publishes
-   a release with Glyph_Setup.exe, latest.json and Logging_Plan.gfl
+2. GitHub builds GlyphPDF.exe and the installer on a Windows machine and publishes
+   a release with GlyphPDF_Setup.exe, latest.json and Logging_Plan.gfl
    (.github/workflows/release.yml). Nothing is built if a release for that
    version already exists.
 3. Every installed copy offers it at its next start.
 To build and publish by hand instead: install Inno Setup, run Build_EXE.cmd,
-then Make_Release.cmd, then attach dist\Glyph_Setup.exe and dist\latest.json to a new GitHub release.
+then Make_Release.cmd, then attach dist\GlyphPDF_Setup.exe and dist\latest.json to a new GitHub release.
 
 A new feature list alone can be pushed the same way: raise "revision" in
 Logging_Plan.gfl and release; each copy offers it and keeps existing markups.
@@ -172,7 +178,7 @@ symbols.py      map symbology           export.py     GeoPackage / shapefile / Z
 gpkg.py         GeoPackage writer       interchange.py  KML/KMZ + shapefile import
 icons.py        toolbar icons           glyph.ico / glyph.png  application icon
 updater.py      update check + install  make_release.py writes latest.json
-installer.iss   Inno Setup script for Glyph_Setup.exe
+installer.iss   Inno Setup script for GlyphPDF_Setup.exe
 profiles_data.py  built-in list + database mappings
 
 TESTED

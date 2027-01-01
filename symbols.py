@@ -1,4 +1,4 @@
-"""Map symbology for Glyph Plan.
+"""Map symbology for GlyphPDF.
 
 Draws features with Pillow so they look like the logging plan legend: hatched
 polygons, dashed and double-line roads, direction arrows, lettered landings and

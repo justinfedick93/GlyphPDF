@@ -1,4 +1,4 @@
-# Glyph
+# GlyphPDF
 
 PDF viewer and logging plan markup tool with a shared shape library.
 ATLAS Projects / Justin Fedick.
@@ -10,13 +10,13 @@ ATLAS Projects / Justin Fedick.
 
 ## Download
 
-Download `Glyph_Setup.exe` from the [latest release](../../releases/latest) and run it. It installs into Program Files,
-so Windows asks for administrator approval, then and at each update. Glyph offers new versions when it starts.
+Download `GlyphPDF_Setup.exe` from the [latest release](../../releases/latest) and run it. It installs into Program Files,
+so Windows asks for administrator approval, then and at each update. GlyphPDF offers new versions when it starts.
 
 ## Releasing a new version
 
 Raise `VERSION` near the top of `app.py` and commit to `main`. The workflow in
-`.github/workflows/release.yml` builds `Glyph.exe` and the installer `Glyph_Setup.exe` on Windows tests them and publishes a
+`.github/workflows/release.yml` builds `GlyphPDF.exe` and the installer `GlyphPDF_Setup.exe` on Windows, tests them and publishes a
 release; installed copies offer it at their next start. Pull requests are built and tested but not published.
 
 To build by hand on Windows: `Build_EXE.cmd`. See `README.txt` for everything else.

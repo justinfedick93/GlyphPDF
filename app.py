@@ -1,4 +1,4 @@
-"""Glyph — PDF viewer and logging plan markup tool with a shared shape library."""
+"""GlyphPDF — PDF viewer and logging plan markup tool with a shared shape library."""
 import copy
 import csv
 import datetime
@@ -29,8 +29,8 @@ import schema as sch
 import symbols
 import updater
 
-APP = 'Glyph'
-VERSION = '1.8.8'
+APP = 'GlyphPDF'
+VERSION = '1.8.9'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -713,7 +713,7 @@ class FeatureListEditor(Dialog):
 
     def import_file(self):
         path = filedialog.askopenfilename(parent=self, initialdir=self.start_dir,
-                                          filetypes=[('Glyph Plan feature list', '*.gfl'),
+                                          filetypes=[('GlyphPDF feature list', '*.gfl'),
                                                      ('Glyph Plan project', '*.gplan'), ('All files', '*.*')])
         if not path:
             return
@@ -756,7 +756,7 @@ class FeatureListEditor(Dialog):
                 data = sch.subset(data, picked, picked[0] if len(picked) == 1 else data['name'])
         path = filedialog.asksaveasfilename(parent=self, initialdir=self.start_dir, defaultextension='.gfl',
                                             initialfile=sch.clean_file_name(data['name']) + '.gfl',
-                                            filetypes=[('Glyph Plan feature list', '*.gfl')])
+                                            filetypes=[('GlyphPDF feature list', '*.gfl')])
         if path:
             sch.save(data, path)
             self.err.config(text='Saved %s with %d feature type(s). Send this file to your tech.'
@@ -1090,7 +1090,7 @@ class InventoryDialog(Dialog):
             return
         path = filedialog.asksaveasfilename(parent=self, initialdir=self.app.start_dir(), defaultextension=library.EXT,
                                             initialfile=self.selected_name() + library.EXT,
-                                            filetypes=[('Glyph library', '*' + library.EXT)])
+                                            filetypes=[('GlyphPDF library', '*' + library.EXT)])
         if not path:
             return
         if os.path.abspath(path) == os.path.abspath(self.app.lib.path):
@@ -1112,7 +1112,7 @@ class InventoryDialog(Dialog):
             parent=self, initialdir=app.start_dir(), defaultextension=library.EXT,
             initialfile='%s backup %s%s' % (app.lib.data.get('name') or 'Glyph Library',
                                            datetime.date.today().strftime('%Y-%m-%d'), library.EXT),
-            filetypes=[('Glyph library', '*' + library.EXT)])
+            filetypes=[('GlyphPDF library', '*' + library.EXT)])
         if not path or os.path.abspath(path) == os.path.abspath(app.lib.path):
             return
         try:
@@ -1127,7 +1127,7 @@ class InventoryDialog(Dialog):
     def to_csv(self):
         app = self.app
         path = filedialog.asksaveasfilename(parent=self, initialdir=app.start_dir(), defaultextension='.csv',
-                                            initialfile='%s inventory.csv' % (app.lib.data.get('name') or 'Glyph'),
+                                            initialfile='%s inventory.csv' % (app.lib.data.get('name') or 'GlyphPDF'),
                                             filetypes=[('CSV file', '*.csv')])
         if not path:
             return
@@ -1255,7 +1255,7 @@ class Glyph:
         self.pending_update = None      # (installer, sha256, version) once downloaded and verified
         self.relaunch = False
         self.updating = False
-        self.update_declined = set()    # not asked about again until Glyph is restarted
+        self.update_declined = set()    # not asked about again until GlyphPDF is restarted
 
         self.build_ui()
         self.refresh_attr_pane(force=True)
@@ -1265,6 +1265,7 @@ class Glyph:
         root.after_idle(self.restore_window_state)
         root.after(200, self.load_arg)
         root.after(2500, lambda: self.auto_check(launching=True))
+        root.bind('<FocusIn>', self.on_focus, add='+')
         if self.lib_note:
             root.after(600, lambda: messagebox.showwarning(APP, self.lib_note, parent=self.root))
 
@@ -1332,7 +1333,7 @@ class Glyph:
         imp = tk.Menu(m, tearoff=0)
         imp.add_command(label='Shapefile…', command=self.import_shapefile)
         imp.add_command(label='KML / KMZ…', command=self.import_kml)
-        imp.add_command(label='Glyph library (merge)…', command=self.import_library)
+        imp.add_command(label='GlyphPDF library (merge)…', command=self.import_library)
         imp.add_command(label='Old Glyph Plan project (.gplan)…', command=self.import_project_dialog)
         m.add_cascade(label='Import', menu=imp)
         exp = tk.Menu(m, tearoff=0)
@@ -1382,7 +1383,7 @@ class Glyph:
         tabbar = tk.Frame(ribbon, bg=PANEL2)
         tabbar.pack(fill='x')
         self.logo_small = self.logo(22)
-        tk.Label(tabbar, image=self.logo_small, text=' Glyph', compound='left', bg=PANEL2, fg=TEXT, font=semi(12),
+        tk.Label(tabbar, image=self.logo_small, text=' GlyphPDF', compound='left', bg=PANEL2, fg=TEXT, font=semi(12),
                  padx=14, pady=4).pack(side='left')
         self.update_note = tk.Label(tabbar, bg=BTN_ON, fg=ACCENT, font=semi(9), padx=12, pady=4, cursor='hand2')
         self.update_note.bind('<Button-1>', lambda e: self.on_update_note())
@@ -1868,7 +1869,7 @@ class Glyph:
             try:
                 updater.run_installer(*self.pending_update[:2], relaunch=self.relaunch)
             except Exception as exc:
-                messagebox.showwarning(APP, 'The update could not be started. Glyph will offer it again next time.'
+                messagebox.showwarning(APP, 'The update could not be started. GlyphPDF will offer it again next time.'
                                        '\n\n%s' % exc, parent=self.root)
         self.root.destroy()
 
@@ -1885,10 +1886,10 @@ class Glyph:
     def project_name(self):
         """A short name for what is being worked on: the block, else the PDF."""
         if self.block:
-            return re.sub(r'[^A-Za-z0-9 _.-]+', '_', self.block).strip() or 'Glyph'
+            return re.sub(r'[^A-Za-z0-9 _.-]+', '_', self.block).strip() or 'GlyphPDF'
         if self.pdf_path:
             return os.path.splitext(os.path.basename(self.pdf_path))[0]
-        return self.lib.data.get('name') or 'Glyph'
+        return self.lib.data.get('name') or 'GlyphPDF'
 
     def update_title(self):
         lib = self.lib.data.get('name') or ''
@@ -2074,14 +2075,14 @@ class Glyph:
 
     def switch_library(self):
         path = filedialog.askopenfilename(parent=self.root, initialdir=os.path.dirname(self.lib.path),
-                                          filetypes=[('Glyph library', '*' + library.EXT)])
+                                          filetypes=[('GlyphPDF library', '*' + library.EXT)])
         if path:
             self._change_library(path)
 
     def new_library(self):
         path = filedialog.asksaveasfilename(parent=self.root, initialdir=os.path.dirname(self.lib.path),
                                             defaultextension=library.EXT, initialfile='New Library' + library.EXT,
-                                            filetypes=[('Glyph library', '*' + library.EXT)])
+                                            filetypes=[('GlyphPDF library', '*' + library.EXT)])
         if not path:
             return
         if os.path.exists(path):
@@ -2106,7 +2107,7 @@ class Glyph:
             return
         path = filedialog.askopenfilename(parent=self.root, initialdir=self.lib.backup_dir,
                                           title='Pick the backup to go back to',
-                                          filetypes=[('Glyph library', '*' + library.EXT)])
+                                          filetypes=[('GlyphPDF library', '*' + library.EXT)])
         if not path:
             return
         try:
@@ -2157,11 +2158,40 @@ class Glyph:
                     messagebox.showerror(APP, 'The library could not be saved.\n\n%s\n\n%s' % (self.lib.path, exc),
                                          parent=self.root)
                 return False
+            self.show_absorbed()
         self.dirty = False
         if announce:
             self.set_status('Saved to %s' % os.path.basename(self.lib.path))
             self.root.after(2500, self.set_status)
         return True
+
+    def show_absorbed(self):
+        """Another window changed the library: refresh this one without disturbing what is being drawn."""
+        if not self.lib.absorbed:
+            return
+        self.lib.absorbed = False
+        if self.doc and self.fp:
+            keep = self.selected, self.draft, self.drawn
+            self.load_view()
+            ids = {f['id'] for f in self.features}
+            self.selected = keep[0] if keep[0] in ids else None
+            self.drawn = keep[2] if keep[2] in ids else None
+            self.draft = keep[1]
+        self.swatches = {}
+        self.refresh_palette()
+        self.redraw()
+
+    def on_focus(self, e):
+        """Coming back to this window: pick up markups drawn in another one."""
+        if e.widget is not self.root or self.draft or self.drag_vertex is not None:
+            return
+        try:
+            self.apply_attr_pane()
+            self.flush_view()
+            self.lib.sync()
+            self.show_absorbed()
+        except OSError:
+            pass
 
     # ----------------------------------------------- library <-> this page
     def shown(self, f):
@@ -2419,7 +2449,7 @@ class Glyph:
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label='Shapefile…', command=self.import_shapefile)
         m.add_command(label='KML / KMZ…', command=self.import_kml)
-        m.add_command(label='Glyph library (merge)…', command=self.import_library)
+        m.add_command(label='GlyphPDF library (merge)…', command=self.import_library)
         m.add_command(label='Old Glyph Plan project (.gplan)…', command=self.import_project_dialog)
         m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
 
@@ -2502,7 +2532,7 @@ class Glyph:
 
     def import_library(self, path=None):
         path = path or filedialog.askopenfilename(parent=self.root, initialdir=self.start_dir(),
-                                                  filetypes=[('Glyph library', '*' + library.EXT)])
+                                                  filetypes=[('GlyphPDF library', '*' + library.EXT)])
         if not path:
             return
         try:
@@ -2667,7 +2697,7 @@ class Glyph:
         if not feats:
             messagebox.showinfo(APP, 'Nothing matches that choice.', parent=self.root)
             return
-        name = self.project_name() if scope != 'all' else (self.lib.data.get('name') or 'Glyph')
+        name = self.project_name() if scope != 'all' else (self.lib.data.get('name') or 'GlyphPDF')
         what = {'map': 'markups on the map ' + os.path.basename(self.pdf_path or ''),
                 'block': 'markups for block ' + self.block, 'all': 'the whole library'}[scope]
         self.write_zip(feats, ids, loose, name, what, database)
@@ -2730,7 +2760,7 @@ class Glyph:
         feats, ids, loose = self.export_set(choice[0])
         if not feats:
             return
-        name = self.project_name() if choice[0] != 'all' else (self.lib.data.get('name') or 'Glyph')
+        name = self.project_name() if choice[0] != 'all' else (self.lib.data.get('name') or 'GlyphPDF')
         path = filedialog.asksaveasfilename(parent=self.root, initialdir=self.start_dir(), defaultextension='.kmz',
                                             initialfile=name + '.kmz', filetypes=[('KMZ file', '*.kmz')])
         if not path:
@@ -2778,8 +2808,8 @@ class Glyph:
         check(snap, 'Snap to existing vertices', 'New points jump onto a nearby corner of another markup.')
         dlg.label(b, 'Updates', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
         check(auto, 'Update automatically',
-              'On: new versions download in the background and install when you close Glyph.\n'
-              'Windows asks for administrator approval. Off: Glyph asks before downloading.')
+              'On: new versions download in the background and install when you close GlyphPDF.\n'
+              'Windows asks for administrator approval. Off: GlyphPDF asks before downloading.')
         row = tk.Frame(b, bg=BG)
         row.pack(anchor='w', pady=(0, 10))
         dlg.label(row, 'Check for updates').pack(side='left', padx=(0, 10))
@@ -2820,7 +2850,7 @@ class Glyph:
         return 'launch' if self.settings.get('check_updates', True) else 'never'    # the setting before 1.8.7
 
     def auto_check(self, launching=False):
-        """Check when the chosen interval has passed, at start-up and while Glyph stays open."""
+        """Check when the chosen interval has passed, at start-up and while GlyphPDF stays open."""
         self.root.after(5 * 60 * 1000, self.auto_check)
         every = self.update_every()
         if every != 'never' and not self.updating and updater.check_due(
@@ -2838,7 +2868,7 @@ class Glyph:
             self.check_updates(silent=False)
 
     def offer_restart(self):
-        if messagebox.askyesno(APP, 'Glyph %s is ready. It is installed when Glyph closes, and Windows will ask for '
+        if messagebox.askyesno(APP, 'GlyphPDF %s is ready. It is installed when GlyphPDF closes, and Windows will ask for '
                                'administrator approval.\n\nClose and update now?' % self.pending_update[2],
                                parent=self.root):
             self.relaunch = True
@@ -2887,7 +2917,7 @@ class Glyph:
             self.write_settings()
         if err or not manifest:
             if not silent and err == updater.NOT_PUBLISHED:
-                messagebox.showinfo(APP, 'No updates to install.\n\nYou have Glyph %s. Nothing has been published at the '
+                messagebox.showinfo(APP, 'No updates to install.\n\nYou have GlyphPDF %s. Nothing has been published at the '
                                          'update address yet.' % VERSION, parent=self.root)
             elif not silent:
                 messagebox.showwarning(APP, 'Could not check for updates.\n\n%s' % err, parent=self.root)
@@ -2902,17 +2932,17 @@ class Glyph:
         elif newer and self.updating:
             handled = True
             if not silent:
-                messagebox.showinfo(APP, 'Glyph %s is already downloading.' % version, parent=self.root)
+                messagebox.showinfo(APP, 'GlyphPDF %s is already downloading.' % version, parent=self.root)
         elif newer and silent and self.auto_update():
             handled = True
             if updater.can_self_update():
                 self.download_update(manifest, quiet=True)
             else:
-                self.show_update_note('Glyph %s is available' % version)
+                self.show_update_note('GlyphPDF %s is available' % version)
         elif newer and not (silent and version in self.update_declined):
             handled = True
             notes = str(manifest.get('notes') or '').strip()
-            if messagebox.askyesno(APP, 'Glyph %s is available (you have %s).%s\n\nDownload it now?' % (
+            if messagebox.askyesno(APP, 'GlyphPDF %s is available (you have %s).%s\n\nDownload it now?' % (
                     manifest['version'], VERSION, '\n\n' + notes if notes else ''), parent=self.root):
                 self.download_update(manifest)
             else:
@@ -2930,7 +2960,7 @@ class Glyph:
             else:
                 self.update_declined.add(fl['url'])
         if not handled and not silent:
-            messagebox.showinfo(APP, 'Glyph %s is up to date.' % VERSION, parent=self.root)
+            messagebox.showinfo(APP, 'GlyphPDF %s is up to date.' % VERSION, parent=self.root)
 
     def fetch_feature_list(self, url):
         try:
@@ -2953,7 +2983,7 @@ class Glyph:
         """`quiet`: an automatic update, which reports in the tab strip instead of asking."""
         self.updating = True
         if not quiet:
-            self.set_status('Downloading Glyph %s…' % manifest['version'])
+            self.set_status('Downloading GlyphPDF %s…' % manifest['version'])
 
         self.in_background(lambda: updater.download(manifest.get('url'), manifest.get('sha256')),
                            lambda path, err: self.on_download(manifest, path, err, quiet))
@@ -2964,7 +2994,7 @@ class Glyph:
             self.set_status()
         if err:
             if quiet:                   # tried again at the next check; the button reports the reason
-                self.show_update_note('Glyph %s is available' % manifest['version'])
+                self.show_update_note('GlyphPDF %s is available' % manifest['version'])
                 return
             messagebox.showwarning(APP, 'The update was not installed.\n\n%s' % err, parent=self.root)
             return
@@ -2973,7 +3003,7 @@ class Glyph:
                                 'Windows program, so replace it by hand.' % path, parent=self.root)
             return
         self.pending_update = (path, manifest.get('sha256'), str(manifest['version']))
-        self.show_update_note('Glyph %s is ready: installs when you close' % manifest['version'])
+        self.show_update_note('GlyphPDF %s is ready: installs when you close' % manifest['version'])
         if not quiet:
             self.offer_restart()
 
@@ -3933,7 +3963,7 @@ class Glyph:
             'a feature type or group to hide it. Select a markup and press M to keep it on this map only.\n\n'
             'Inventory lists every markup by the PDF it was drawn on, to export, back up or delete in bulk.\n\n'
             'BRINGING SHAPES IN AND OUT\n'
-            'File › Import takes shapefiles, KML/KMZ and other Glyph libraries. File › Export makes the\n'
+            'File › Import takes shapefiles, KML/KMZ and other GlyphPDF libraries. File › Export makes the\n'
             'office ZIP (GeoPackage, shapefiles, KMZ) or a KMZ on its own.\n\n'
             'MOVING AROUND\n'
             'Mouse wheel zooms at the cursor. Middle button or Space + drag pans in any tool. PgUp/PgDn\n'
@@ -3945,18 +3975,18 @@ class Glyph:
             'Ctrl+Z undoes. Backspace removes the last point while drawing; Esc cancels. Select / edit:\n'
             'drag squares to move points, drag a small circle to add one, right-click a square to remove\n'
             'it. Enter edits attributes, Del deletes.')
-        dlg = Dialog(self.root, 'How to use Glyph')
+        dlg = Dialog(self.root, 'How to use GlyphPDF')
         tk.Label(dlg.body, text=text, bg=BG, fg='#2b3138', font=(FONT, 10), justify='left').pack()
         make_button(dlg.buttons, 'Close', dlg.cancel, True, padx=24).pack(side='right')
         dlg.run()
 
     def show_about(self):
-        dlg = Dialog(self.root, 'About Glyph')
+        dlg = Dialog(self.root, 'About GlyphPDF')
         p = dlg.body
         self.logo_big = self.logo(96)
         if self.logo_big:
             tk.Label(p, image=self.logo_big, bg=BG).pack(pady=(4, 10), padx=60)
-        tk.Label(p, text='Glyph', font=semi(22), bg=BG, fg=TEXT).pack()
+        tk.Label(p, text='GlyphPDF', font=semi(22), bg=BG, fg=TEXT).pack()
         tk.Label(p, text='Version %s' % VERSION, font=semi(11), bg=BG, fg=ACCENT).pack(pady=(2, 2))
         tk.Label(p, text='PDF viewer and logging plan markup', font=(FONT, 10), bg=BG, fg=MUTED).pack(pady=(0, 14))
         tk.Frame(p, height=1, bg=LINE).pack(fill='x', pady=(0, 14))

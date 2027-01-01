@@ -1,4 +1,4 @@
-"""Export for Glyph Plan: shapefiles, GeoPackages matching a geodatabase, and the share ZIP."""
+"""Export for GlyphPDF: shapefiles, GeoPackages matching a geodatabase, and the share ZIP."""
 import datetime
 import json
 import math
@@ -281,7 +281,7 @@ def export_zip(zip_path, project_name, project_json, schema, features, to_utm, z
     Returns (summary lines, total features written, skipped).
     """
     stamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
-    lines = ['Glyph Plan export', '=================', '',
+    lines = ['GlyphPDF export', '===============', '',
              'Project:  ' + project_name,
              'Block:    ' + (block or '(not set)'),
              'Exported: ' + stamp,
@@ -347,7 +347,7 @@ def export_zip(zip_path, project_name, project_json, schema, features, to_utm, z
             raise ValueError('There is nothing to export yet. Draw some features first.')
         if skipped_all:
             lines += ['', '%d feature(s) were skipped (incomplete or off the georeferenced map).' % skipped_all]
-        lines += ['', project_name + '.glyphlib holds the same markups for Glyph: File > Import > Glyph library merges',
+        lines += ['', project_name + '.glyphlib holds the same markups for GlyphPDF: File > Import > GlyphPDF library merges',
                   'them into your own library without duplicating anything already there.']
         extra = {'README.txt': '\n'.join(lines) + '\n', project_name + '.glyphlib': project_json,
                  project_name + '_feature_list.gfl': json.dumps(schema, indent=1)}

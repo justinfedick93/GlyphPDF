@@ -1,4 +1,4 @@
-"""Georeferencing for Glyph Plan.
+"""Georeferencing for GlyphPDF.
 
 Reads the georeferencing embedded in a GeoPDF (ISO 32000 "Measure" viewports, as
 written by ArcMap, ArcGIS Pro, QGIS, GDAL and Avenza-ready exports) and converts

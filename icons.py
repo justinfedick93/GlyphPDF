@@ -1,4 +1,4 @@
-"""Toolbar icons for Glyph, drawn in code so the program needs no image files.
+"""Toolbar icons for GlyphPDF, drawn in code so the program needs no image files.
 
 Each icon is sketched on a 100 x 100 grid in a dark line colour with one blue
 accent, rendered large and scaled down so the edges are smooth at any size.

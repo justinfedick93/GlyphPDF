@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Glyph - Make Release
+title GlyphPDF - Make Release
 if not exist ".venv\Scripts\python.exe" (
  echo Run Build_EXE.cmd first.
  pause

@@ -1,4 +1,4 @@
-"""Feature lists for Glyph Plan: the default logging-plan list plus helpers."""
+"""Feature lists for GlyphPDF: the default logging-plan list plus helpers."""
 import copy
 import json
 import re
@@ -205,7 +205,7 @@ def normalise(schema):
     schema = upgrade(schema)
     """Fill in anything missing so older or hand-edited lists still load."""
     if not isinstance(schema, dict) or not isinstance(schema.get('layers'), list):
-        raise ValueError('This is not a Glyph Plan feature list.')
+        raise ValueError('This is not a GlyphPDF feature list.')
     databases = _databases(schema.get('databases'))
     out = {'format': FORMAT, 'version': 4, 'name': str(schema.get('name') or 'Feature list'),
            'project_fields': _project_fields(schema.get('project_fields')), 'databases': databases, 'layers': []}

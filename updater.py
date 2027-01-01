@@ -4,7 +4,7 @@ The app looks for a small "manifest" file at an https address you control:
 
     {
       "version": "1.6.0",
-      "url": "https://example.com/glyph/Glyph_Setup.exe",
+      "url": "https://example.com/glyph/GlyphPDF_Setup.exe",
       "sha256": "<sha-256 of that file>",
       "notes": "What changed",
       "feature_list": {"revision": 3, "url": "https://example.com/glyph/Logging_Plan.gfl"}
@@ -12,7 +12,7 @@ The app looks for a small "manifest" file at an https address you control:
 
 When the manifest's version is newer than the running one, the user is offered
 the update. The new installer is downloaded, checked against the sha256 (a wrong
-or incomplete download is never run) and started when the app closes. Glyph
+or incomplete download is never run) and started when the app closes. GlyphPDF
 lives in Program Files, so Windows asks for administrator approval.
 "feature_list" is optional and pushes a new feature list without a new program.
 
@@ -46,7 +46,7 @@ def is_newer(candidate, current):
 def _open(url):
     if not str(url).lower().startswith('https://'):
         raise ValueError('Update addresses must start with https://')
-    req = urllib.request.Request(url, headers={'User-Agent': 'Glyph-Updater', 'Cache-Control': 'no-cache'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'GlyphPDF-Updater', 'Cache-Control': 'no-cache'})
     return urllib.request.urlopen(req, timeout=TIMEOUT)
 
 
@@ -119,14 +119,14 @@ def can_self_update():
 
 
 def is_installed_copy():
-    """True when this running program was put here by Glyph_Setup.exe (its uninstaller sits beside it)."""
+    """True when this running program was put here by GlyphPDF_Setup.exe (its uninstaller sits beside it)."""
     return can_self_update() and os.path.isfile(os.path.join(os.path.dirname(sys.executable), 'unins000.exe'))
 
 
 def clean_environment(env=None):
     """The environment without PyInstaller's private variables.
 
-    A one-file program passes these to whatever it starts. The updated Glyph
+    A one-file program passes these to whatever it starts. The updated GlyphPDF
     would then look for its files in the old copy's deleted temporary folder.
     """
     env = dict(os.environ if env is None else env)
@@ -143,10 +143,10 @@ def installer_command(setup, relaunch=True):
 
 
 def run_installer(setup, sha256, relaunch=True):
-    """Windows, packaged app only: start the downloaded installer as Glyph closes.
+    """Windows, packaged app only: start the downloaded installer as GlyphPDF closes.
 
-    The installer asks for administrator approval, waits for Glyph.exe to be
-    released, replaces it and, with `relaunch`, starts Glyph again. If approval is refused the
+    The installer asks for administrator approval, waits for GlyphPDF.exe to be
+    released, replaces it and, with `relaunch`, starts GlyphPDF again. If approval is refused the
     installed version is left as it was.
     """
     digest = hashlib.sha256()           # it may have sat in the temp folder for hours

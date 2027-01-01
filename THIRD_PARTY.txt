@@ -7,6 +7,7 @@ PDFium                  BSD 3-Clause / Apache 2.0      https://pdfium.googlesour
 pypdfium2               Apache 2.0 or BSD 3-Clause     https://github.com/pypdfium2-team/pypdfium2
 pypdf                   BSD 3-Clause                   https://github.com/py-pdf/pypdf
 Pillow                  MIT-CMU                        https://github.com/python-pillow/Pillow
+cryptography            Apache 2.0 or BSD 3-Clause     https://github.com/pyca/cryptography
 pyshp                   MIT                            https://github.com/GeospatialPython/pyshp
 PyInstaller bootloader  GPL 2.0 with an exception that allows any program to be distributed with it
 Inno Setup              Inno Setup License (installer only)

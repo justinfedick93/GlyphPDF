@@ -287,7 +287,12 @@ class Actions:
             if base:
                 d.start_from(base)
             for origin in extra:
-                d.insert_blank(0, origin[1:3]) if isinstance(origin, list) else d.insert_file(origin, 0)
+                if not isinstance(origin, list):
+                    d.insert_file(origin, 0)
+                elif origin[0] == 'data':
+                    d.insert_data(0, base64.b64decode(origin[1]))
+                else:
+                    d.insert_blank(0, origin[1:3])
             for p in pages:
                 if not 0 <= p.index < d.sources[p.src].page_count:
                     raise ValueError('a file whose pages were inserted has changed')

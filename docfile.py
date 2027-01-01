@@ -5,6 +5,7 @@ does lives in `state`, a small structure that can be copied for undo and applied
 untouched originals at every save. Pages that stay where they were are saved by adding to
 the end of the file, so nothing already in it (map georeferencing, links, signatures) is rewritten.
 """
+import base64
 import collections
 import copy
 import io
@@ -22,6 +23,9 @@ import formfields
 import pagedit
 import pdfdoc
 import pdfsave
+
+
+PICTURES = ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tif', '.tiff')
 
 
 class Page:
@@ -76,7 +80,8 @@ class Document:
     def __init__(self, path, password=None, blank=None):
         self.path = path
         self.untitled = blank is not None               # made here and not saved anywhere yet
-        self.sources = [pdfdoc.Doc(path, password, forms=True, data=blank_pdf(blank) if blank else None)]
+        self.emptied = False                            # something has been blacked out since it was opened
+        self.sources = [pdfdoc.Doc(path, password, forms=True, data=blank if isinstance(blank, bytes) else blank_pdf(blank) if blank else None)]
         self.origins = [path]                           # what each source was read from; ['blank', w, h] for an empty page
         self.can_print, self.can_copy, _ = self.sources[0].permissions()
         self.locked = self.sources[0].encrypted         # an encrypted file is shown, not changed
@@ -342,6 +347,14 @@ class Document:
         self.pages[at:at] = fresh
         return [p.uid for p in fresh]
 
+    def insert_data(self, at, data):
+        """Pages made here, as a small PDF of their own."""
+        self.sources.append(pdfdoc.Doc('', forms=True, data=data))
+        self.origins.append(['data', base64.b64encode(data).decode('ascii')])
+        fresh = [self._page(len(self.sources) - 1, i) for i in range(self.sources[-1].page_count)]
+        self.pages[at:at] = fresh
+        return [p.uid for p in fresh]
+
     def insert_blank(self, at, size):
         """An empty page. It is a small file of its own, so everything that works on a page works on it too."""
         self.sources.append(pdfdoc.Doc('', forms=True, data=blank_pdf(size)))
@@ -566,7 +579,21 @@ class Document:
         if pages is None:
             self.path, self.stamp, self.untitled = target, self._stamp(target), False
             self.saved = self._snapshot()
+            if self.emptied:
+                self._forget_originals(data)
         return len(data)
+
+    def _forget_originals(self, data):
+        """After saving a document with places blacked out: nothing in memory can bring them back."""
+        keep = [p.uid for p in self.pages]
+        for s in self.sources + list(self._edited.values()):
+            s.close()
+        self._edited.clear()
+        self.sources, self.origins, self.emptied, self.opened = [pdfdoc.Doc(self.path, forms=True, data=data)], [self.path], False, self.stamp
+        self._notes, self._widgets, self._hidden, self._joined = {}, {}, {}, {}
+        self.pages = [Page(uid, 0, i) for i, uid in enumerate(keep)]
+        self.marks, self.gone, self.fields, self.forms, self.undo_stack, self.redo_stack = {}, set(), {}, {}, [], []
+        self.saved = self._snapshot()
 
     def flat(self):
         """The finished PDF with comments and form entries made part of the pages, so they can only be looked at."""
@@ -596,14 +623,14 @@ class Document:
         self._edited.clear()
 
 
-def write_checked(target, data, count):
+def write_checked(target, data, count, password=None):
     tmp = target + '.saving'
     try:
         with open(tmp, 'wb') as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        check = pdfdoc.Doc(tmp)
+        check = pdfdoc.Doc(tmp, password)
         try:
             if check.page_count != count:
                 raise ValueError('The saved copy did not come out right, so nothing was replaced.')
@@ -617,12 +644,16 @@ def write_checked(target, data, count):
 
 
 def combine(paths, target):
-    """Join whole PDFs into one, keeping each file's bookmarks under its name."""
+    """Join whole PDFs and pictures into one, keeping each file's bookmarks under its name."""
     writer = pypdf.PdfWriter()
     count = 0
     for path in paths:
-        with open(path, 'rb') as handle:
-            reader = pdfdoc.reader_for(handle.read())
+        if path.lower().endswith(PICTURES):
+            import pagework
+            reader = pdfdoc.reader_for(pagework.from_pictures([path]))
+        else:
+            with open(path, 'rb') as handle:
+                reader = pdfdoc.reader_for(handle.read())
         if reader.is_encrypted:
             raise ValueError('%s is protected by its author, so it cannot be combined.' % os.path.basename(path))
         count += len(reader.pages)

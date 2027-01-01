@@ -4,7 +4,7 @@ Reads the georeferencing embedded in a GeoPDF (ISO 32000 "Measure" viewports, as
 written by ArcMap, ArcGIS Pro, QGIS, GDAL and Avenza-ready exports) and converts
 PDF page coordinates to NAD83 UTM. Pure Python: no PROJ/GDAL needed.
 
-Page coordinates everywhere in this module are PyMuPDF page coordinates
+Page coordinates everywhere in this module are page coordinates as in pdfdoc.py
 (points, origin top-left, y down).
 """
 import math
@@ -118,6 +118,44 @@ class Albers:
         return self.lon0 + math.degrees(th / self.n), math.degrees(p)
 
 
+class LambertConic:
+    """Ellipsoidal Lambert Conformal Conic with two standard parallels (e.g. Canada Atlas, EPSG:3979)."""
+    name = 'Lambert Conformal Conic'
+
+    def __init__(self, lon0, lat0, sp1, sp2, fe=0.0, fn=0.0, a=GRS80_A, rf=GRS80_RF):
+        self.lon0, self.fe, self.fn, self.a = lon0, fe, fn, a
+        f = 1.0 / rf
+        self.e = math.sqrt(2 * f - f * f)
+        p1, p2 = math.radians(sp1), math.radians(sp2)
+        m1, m2 = self._m(p1), self._m(p2)
+        t1, t2 = self._t(p1), self._t(p2)
+        self.n = math.log(m1 / m2) / math.log(t1 / t2) if abs(sp1 - sp2) > 1e-9 else math.sin(p1)
+        self.F = m1 / (self.n * t1 ** self.n)
+        self.rho0 = a * self.F * self._t(math.radians(lat0)) ** self.n
+
+    def _m(self, p):
+        return math.cos(p) / math.sqrt(1 - (self.e * math.sin(p)) ** 2)
+
+    def _t(self, p):
+        s = self.e * math.sin(p)
+        return math.tan(math.pi / 4 - p / 2) / ((1 - s) / (1 + s)) ** (self.e / 2)
+
+    def fwd(self, lon, lat):
+        rho = self.a * self.F * self._t(math.radians(lat)) ** self.n
+        th = self.n * math.radians(lon - self.lon0)
+        return self.fe + rho * math.sin(th), self.fn + self.rho0 - rho * math.cos(th)
+
+    def inv(self, x, y):
+        x, y = x - self.fe, self.rho0 - (y - self.fn)
+        sign = 1 if self.n > 0 else -1
+        t = (sign * math.hypot(x, y) / (self.a * self.F)) ** (1 / self.n)
+        p = math.pi / 2 - 2 * math.atan(t)
+        for _ in range(8):
+            s = self.e * math.sin(p)
+            p = math.pi / 2 - 2 * math.atan(t * ((1 - s) / (1 + s)) ** (self.e / 2))
+        return self.lon0 + math.degrees(math.atan2(sign * x, sign * y) / self.n), math.degrees(p)
+
+
 class WebMercator:
     name = 'Web Mercator'
 
@@ -165,6 +203,8 @@ def projection_from_epsg(code):
         return utm(_CSRS_UTM[code]), 'NAD83(CSRS) UTM zone %dN' % _CSRS_UTM[code]
     if code in (3005, 3153):
         return Albers(-126.0, 45.0, 50.0, 58.5, 1000000.0, 0.0), 'BC Albers'
+    if code in (3978, 3979):
+        return LambertConic(-95.0, 49.0, 49.0, 77.0), 'Canada Atlas Lambert'
     if code in (3857, 900913, 102100, 102113):
         return WebMercator(), 'Web Mercator'
     return None, None
@@ -200,6 +240,8 @@ def projection_from_wkt(wkt):
         return TransverseMercator(lon0, lat0, p('scale_factor', default=1.0), fe, fn, a, rf), label
     if 'albers' in kind:
         return Albers(lon0, lat0, p('standard_parallel_1'), p('standard_parallel_2'), fe, fn, a, rf), label
+    if 'lambert_conformal_conic' in kind and 'standard_parallel_2' in params:
+        return LambertConic(lon0, lat0, p('standard_parallel_1'), p('standard_parallel_2'), fe, fn, a, rf), label
     if 'mercator_auxiliary_sphere' in kind or 'pseudo_mercator' in kind or 'popular_visualisation' in kind:
         return WebMercator(), label
     return None, label
@@ -382,161 +424,23 @@ def manual_georef(points, zone):
 
 
 # --------------------------------------------------------------------------
-# Minimal PDF object parser (enough to walk /VP -> /Measure -> /GCS)
-# --------------------------------------------------------------------------
-class _Ref(int):
-    pass
-
-
-_TOKEN = re.compile(rb'''
-    (?P<ws>[\x00\t\n\x0c\r ]+|%[^\r\n]*)
-  | (?P<ref>\d+\s+\d+\s+R\b)
-  | (?P<num>[-+]?(?:\d+\.?\d*|\.\d+))
-  | (?P<dopen><<) | (?P<dclose>>>)
-  | (?P<aopen>\[) | (?P<aclose>\])
-  | (?P<hex><[0-9A-Fa-f\s]*>)
-  | (?P<name>/[^\x00\t\n\x0c\r ()<>\[\]{}/%]*)
-  | (?P<lit>\()
-  | (?P<word>[A-Za-z]+)
-''', re.X)
-
-
-def _read_literal(data, pos):
-    """pos is just after '('. Returns (bytes, new_pos)."""
-    out = bytearray()
-    depth = 1
-    esc = {ord('n'): 10, ord('r'): 13, ord('t'): 9, ord('b'): 8, ord('f'): 12}
-    while pos < len(data):
-        ch = data[pos]
-        if ch == 0x5C and pos + 1 < len(data):  # backslash
-            nx = data[pos + 1]
-            if nx in esc:
-                out.append(esc[nx]); pos += 2
-            elif 48 <= nx <= 55:
-                m = re.match(rb'[0-7]{1,3}', data[pos + 1:pos + 4])
-                out.append(int(m.group(), 8) & 255); pos += 1 + len(m.group())
-            elif nx in (10, 13):
-                pos += 2
-                if nx == 13 and pos < len(data) and data[pos] == 10:
-                    pos += 1
-            else:
-                out.append(nx); pos += 2
-            continue
-        if ch == 0x28:
-            depth += 1
-        elif ch == 0x29:
-            depth -= 1
-            if depth == 0:
-                return bytes(out), pos + 1
-        out.append(ch)
-        pos += 1
-    return bytes(out), pos
-
-
-def _decode_text(raw):
-    if raw.startswith(b'\xfe\xff'):
-        return raw[2:].decode('utf-16-be', 'replace')
-    try:
-        return raw.decode('utf-8')
-    except UnicodeDecodeError:
-        return raw.decode('latin-1')
-
-
-def parse_pdf_object(text):
-    data = text.encode('latin-1', 'replace') if isinstance(text, str) else text
-    pos = 0
-
-    def value():
-        nonlocal pos
-        while True:
-            m = _TOKEN.match(data, pos)
-            if not m:
-                raise ValueError('Cannot parse PDF object near byte %d' % pos)
-            pos = m.end()
-            kind = m.lastgroup
-            if kind == 'ws':
-                continue
-            if kind == 'ref':
-                return _Ref(int(m.group().split()[0]))
-            if kind == 'num':
-                s = m.group()
-                return float(s) if b'.' in s else int(s)
-            if kind == 'name':
-                return '/' + m.group()[1:].decode('latin-1')
-            if kind == 'hex':
-                h = re.sub(rb'\s', b'', m.group()[1:-1])
-                if len(h) % 2:
-                    h += b'0'
-                return _decode_text(bytes.fromhex(h.decode('ascii')))
-            if kind == 'lit':
-                raw, pos = _read_literal(data, pos)
-                return _decode_text(raw)
-            if kind == 'aopen':
-                arr = []
-                while True:
-                    v = value()
-                    if v is _END_ARR:
-                        return arr
-                    arr.append(v)
-            if kind == 'dopen':
-                d = {}
-                while True:
-                    k = value()
-                    if k is _END_DICT:
-                        return d
-                    d[k[1:] if isinstance(k, str) and k.startswith('/') else k] = value()
-            if kind == 'aclose':
-                return _END_ARR
-            if kind == 'dclose':
-                return _END_DICT
-            w = m.group()
-            return {b'true': True, b'false': False}.get(w)
-
-    return value()
-
-
-_END_ARR, _END_DICT = object(), object()
-
-
-def _resolver(doc):
-    def res(v, depth=0):
-        while isinstance(v, _Ref) and depth < 20:
-            v = parse_pdf_object(doc.xref_object(int(v), compressed=True))
-            depth += 1
-        return v
-    return res
-
-
-def _name(v):
-    return v[1:] if isinstance(v, str) and v.startswith('/') else v
-
-
-# --------------------------------------------------------------------------
 # Reading georeferencing out of a PDF page
 # --------------------------------------------------------------------------
-def read_page_georefs(doc, page):
+def read_page_georefs(doc, index):
     """Return a list of Georef objects, one per georeferenced map frame, largest first."""
-    res = _resolver(doc)
-    kind, raw = doc.xref_get_key(page.xref, 'VP')
-    if kind in ('null', None) or not raw or raw == 'null':
+    vps = doc.viewports(index)
+    if not vps:
         return []
-    try:
-        vps = res(parse_pdf_object(raw))
-    except Exception:
-        return []
-    if isinstance(vps, dict):
-        vps = [vps]
-    mat = page.transformation_matrix  # PDF user space -> page coords
+    ma, mb, mc, md, me, mf = doc.matrix(index)      # PDF user space -> page coords
     out = []
     for vp in vps or []:
         try:
-            vp = res(vp)
-            meas = res(vp.get('Measure'))
-            if not isinstance(meas, dict) or _name(res(meas.get('Subtype'))) != 'GEO':
+            meas = vp.get('Measure')
+            if not isinstance(meas, dict) or meas.get('Subtype') != '/GEO':
                 continue
-            bbox = [float(v) for v in res(vp.get('BBox'))]
-            gpts = [float(v) for v in res(meas.get('GPTS'))]
-            lpts = res(meas.get('LPTS'))
+            bbox = [float(v) for v in vp.get('BBox')]
+            gpts = [float(v) for v in meas.get('GPTS')]
+            lpts = meas.get('LPTS')
             lpts = [float(v) for v in lpts] if lpts else [0, 0, 0, 1, 1, 1, 1, 0]
             n = min(len(gpts), len(lpts)) // 2
             if n < 3:
@@ -546,17 +450,17 @@ def read_page_georefs(doc, page):
                 lx, ly = lpts[2 * i], lpts[2 * i + 1]
                 ux = bbox[0] * (1 - lx) + bbox[2] * lx
                 uy = bbox[1] * (1 - ly) + bbox[3] * ly
-                page_pts.append((ux * mat.a + uy * mat.c + mat.e, ux * mat.b + uy * mat.d + mat.f))
+                page_pts.append((ux * ma + uy * mc + me, ux * mb + uy * md + mf))
                 lonlat.append((gpts[2 * i + 1], gpts[2 * i]))  # GPTS are lat, lon
-            corners = [(bx * mat.a + by * mat.c + mat.e, bx * mat.b + by * mat.d + mat.f)
+            corners = [(bx * ma + by * mc + me, bx * mb + by * md + mf)
                        for bx, by in ((bbox[0], bbox[1]), (bbox[2], bbox[3]))]
             box = (min(c[0] for c in corners), min(c[1] for c in corners),
                    max(c[0] for c in corners), max(c[1] for c in corners))
 
-            gcs = res(meas.get('GCS')) or {}
+            gcs = meas.get('GCS') or {}
             proj = label = None
-            epsg = res(gcs.get('EPSG')) if isinstance(gcs, dict) else None
-            wkt = res(gcs.get('WKT')) if isinstance(gcs, dict) else None
+            epsg = gcs.get('EPSG') if isinstance(gcs, dict) else None
+            wkt = gcs.get('WKT') if isinstance(gcs, dict) else None
             if isinstance(wkt, str):
                 try:
                     proj, label = projection_from_wkt(wkt)

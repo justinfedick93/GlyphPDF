@@ -1,0 +1,133 @@
+"""Drive the real window: draw, fill in, check, save a PDF, walk through the tour."""
+import os
+import shutil
+import tempfile
+import time
+import tkinter as tk
+import types
+import unittest
+
+import maps
+
+HOME = tempfile.mkdtemp()
+for key in ('LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME'):
+    os.environ[key] = HOME
+
+import app as program
+import pdfdoc
+import pdfsave
+import tour
+
+
+class Window(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = tk.Tk()
+        program.resolve_fonts(cls.root)
+        cls.root.geometry('1400x850+0+0')
+        cls.said = []
+        for name, answer in (('showinfo', None), ('showwarning', None), ('showerror', None), ('askyesno', False)):
+            setattr(program.messagebox, name, lambda t, m, _a=answer, **k: (cls.said.append(m), _a)[1])
+        program.Glyph.auto_check = lambda self, launching=False: None      # no network from these tests
+        cls.app = program.Glyph(cls.root)
+        cls.map = maps.geopdf(os.path.join(HOME, 'map.pdf'))
+        cls.app.ask_block = lambda: None
+        cls.app.open_pdf(cls.map)
+        cls.app.set_map_values({'Block': 'T1'})
+        cls.pump(0.5)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.root.destroy()
+        shutil.rmtree(HOME, True)
+
+    @classmethod
+    def pump(cls, seconds=0.05):
+        end = time.time() + seconds
+        while True:
+            cls.root.update()
+            if time.time() > end:
+                return
+            time.sleep(0.01)
+
+    def draw(self, name, *pts):
+        a = self.app
+        lid = next(l['id'] for l in a.schema['layers'] if l['name'] == name)
+        a.palette.selection_set(lid)
+        self.pump()
+        for p in pts:
+            x, y = a.p2s(*p)
+            e = types.SimpleNamespace(x=x, y=y)
+            a.on_motion(e)
+            a.on_press(e)
+            a.on_release(e)
+        self.pump()
+        return a.features[-1]
+
+    def test_1_draw_and_fill_in(self):
+        f = self.draw('Slope Arrow', (400, 300), (420, 300))
+        self.assertEqual(f['attrs']['SLOPE'], '')
+        self.app.attr_vars['SLOPE'].set('47')
+        self.app.apply_attr_pane()
+        f = next(x for x in self.app.features if x['id'] == f['id'])
+        self.assertEqual(f['attrs']['SLOPE'], '47')
+        self.app.undo()
+        self.assertEqual(next(x for x in self.app.features if x['id'] == f['id'])['attrs']['SLOPE'], '')
+
+    def test_2_check_then_save_pdf(self):
+        self.draw('Falling Corner', (500, 300))
+        self.draw('Den', (520, 340))
+        asked = []
+        program.ReviewDialog.run = lambda dlg, focus=None: (asked.append([t for t, _ in dlg.found]), dlg.destroy(), True)[2]
+        target = os.path.join(HOME, 'marked.pdf')
+        program.filedialog.asksaveasfilename = lambda **k: target
+        self.app.save_pdf()
+        self.assertTrue(asked and any('no percent' in t for t in asked[0]), asked)
+        d = pdfdoc.Doc(target)
+        self.assertEqual(pdfsave.embedded(d)['fp'], self.app.fp)
+        self.assertEqual(len(d.viewports(0)), 1)
+        d.close()
+        before = len(self.app.features)
+        self.app.open_pdf(target)
+        self.pump(0.3)
+        self.assertEqual(len(self.app.features), before)
+        self.app.save_pdf()                                            # over the copy that is open
+        self.assertFalse([m for m in self.said if 'could not' in m.lower()], self.said)
+
+    def test_3_this_map_only(self):
+        rec = dict(self.app.lib.live()[0], id='elsewhere', doc='another')
+        self.app.flush_view()
+        self.app.lib.put(rec)
+        self.app.load_view()
+        n = len(self.app.features)
+        self.app.toggle_this_map()
+        self.assertEqual(len(self.app.features), n - 1)
+        self.app.toggle_this_map()
+        self.assertEqual(len(self.app.features), n)
+
+    def test_4_walkthrough(self):
+        self.app.start_tour()
+        for _ in range(len(tour.STEPS) - 1):
+            self.pump()
+            self.assertTrue(self.app.tour.parts)
+            name = tour.STEPS[self.app.tour.at][1]
+            if name:
+                self.assertTrue(self.app.tour.target(name).winfo_ismapped(), name)
+            self.app.tour.go(1)
+        self.app.tour.finish()
+        self.assertIsNone(self.app.tour)
+        self.assertTrue(self.app.settings['tour_done'])
+
+    def test_5_dialogs_open(self):
+        shown = []
+        program.Dialog.run = lambda dlg, focus=None: (dlg.update_idletasks(), shown.append(dlg.title()), dlg.cancel())[2]
+        self.app.preferences()
+        self.app.show_about()
+        self.app.show_licences()
+        self.app.edit_feature_list()
+        self.app.project_settings()
+        self.assertEqual(len(shown), 5, shown)
+
+
+if __name__ == '__main__':
+    unittest.main()

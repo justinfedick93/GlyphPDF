@@ -1,0 +1,14 @@
+GlyphPDF is built with these components. Each keeps its own licence, and all of them
+allow use in a program like this one without publishing its source code.
+
+Python                  Python Software Foundation License
+Tcl/Tk                  Tcl/Tk License (BSD style)
+PDFium                  BSD 3-Clause / Apache 2.0      https://pdfium.googlesource.com/pdfium/
+pypdfium2               Apache 2.0 or BSD 3-Clause     https://github.com/pypdfium2-team/pypdfium2
+pypdf                   BSD 3-Clause                   https://github.com/py-pdf/pypdf
+Pillow                  MIT-CMU                        https://github.com/python-pillow/Pillow
+pyshp                   MIT                            https://github.com/GeospatialPython/pyshp
+PyInstaller bootloader  GPL 2.0 with an exception that allows any program to be distributed with it
+Inno Setup              Inno Setup License (installer only)
+
+The full licence texts are at the addresses above and inside each project's source.

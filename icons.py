@@ -207,6 +207,13 @@ def _pdf(p):
     p.line([(34, 74), (46, 54), (56, 64), (68, 44)], BLUE)
 
 
+def _check(p):
+    p.line([(14, 26), (52, 26)])
+    p.line([(14, 50), (40, 50)])
+    p.line([(14, 74), (34, 74)])
+    p.line([(48, 64), (62, 80), (90, 36)], BLUE, 10)
+
+
 def _thismap(p):
     p.line([(10, 24), (36, 12), (64, 24), (90, 12), (90, 76), (64, 88), (36, 76), (10, 88)], closed=True)
     p.circle(50, 46, 14, None, BLUE)
@@ -268,7 +275,7 @@ DRAW = {
     'zoom_out': lambda p: _zoom(p, False), 'full': _full, 'width': _width, 'text': _text, 'gear': _gear,
     'select': _select, 'clear': _clear, 'create': _create, 'modify': _modify, 'table': _table,
     'trash': _trash, 'undo': _undo, 'redo': lambda p: _undo(p, True), 'snap': _snap, 'pin': _pin,
-    'share': _share, 'globe': _globe, 'pdf': _pdf, 'thismap': _thismap, 'list': _list, 'restore': _restore, 'library': _library,
+    'share': _share, 'globe': _globe, 'pdf': _pdf, 'check': _check, 'thismap': _thismap, 'list': _list, 'restore': _restore, 'library': _library,
     'layers': _layers, 'update': _update, 'help': _help, 'back': _back, 'fwd': _fwd,
 }
 _cache = {}

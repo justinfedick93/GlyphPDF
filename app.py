@@ -14,26 +14,25 @@ import time
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-try:
-    import pymupdf as fitz
-except ImportError:  # older PyMuPDF
-    import fitz
 from PIL import Image, ImageTk
 
+import checks
 import export
 import geo
 import icons
 import interchange
 import library
 import listbuild
+import pdfdoc
 import pdfsave
 import schema as sch
 import sourcedb
 import symbols
+import tour
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.9.1'
+VERSION = '1.10.0'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -1100,6 +1099,43 @@ class BlockDialog(Dialog):
         self.destroy()
 
 
+class ReviewDialog(Dialog):
+    """What looks unfinished before sending. The result is True to carry on."""
+
+    def __init__(self, parent, app, found, action):
+        super().__init__(parent, 'Check before sending' if action else 'Check markups')
+        self.app, self.found = app, found
+        n = len({i for _, ids in found for i in ids})
+        self.label(self.body, '%d markup%s may need another look' % (n, '' if n == 1 else 's'), fg=TEXT, font=semi(12)).pack(anchor='w')
+        self.label(self.body, 'Pick a line and choose Show on map. Nothing is changed for you.', fg=MUTED,
+                   font=(FONT, 9)).pack(anchor='w', pady=(2, 8))
+        self.list = ttk.Treeview(self.body, columns=('n',), show='tree', height=min(12, max(4, len(found))), selectmode='browse')
+        self.list.column('#0', width=440)
+        self.list.column('n', width=60, anchor='e')
+        self.list.pack(fill='both', expand=True)
+        for i, (text, ids) in enumerate(found):
+            self.list.insert('', 'end', iid=str(i), text='  ' + text, values=(len(ids),))
+        self.list.selection_set('0')
+        self.list.bind('<Double-1>', lambda e: self.show())
+        self.note = self.label(self.body, '', fg=MUTED, font=(FONT, 9))
+        self.note.pack(anchor='w', pady=(6, 0))
+        make_button(self.buttons, 'Close' if action is None else 'Go back', self.cancel).pack(side='right')
+        if action:
+            make_button(self.buttons, action, self.ok).pack(side='right', padx=(0, 8))
+        make_button(self.buttons, 'Show on map', self.show, True).pack(side='left')
+
+    def show(self):
+        picked = self.list.selection()
+        if picked and any(self.app.show_markup(i) for i in self.found[int(picked[0])][1]):
+            self.cancel()
+        else:
+            self.note.config(text='That markup is on another map or page.')
+
+    def ok(self):
+        self.result = True
+        self.destroy()
+
+
 class ProjectDialog(Dialog):
     """UTM zone and, only if the PDF is not georeferenced, control points. Rarely needed."""
 
@@ -1474,7 +1510,6 @@ class Glyph:
         self.doc = None
         self.pdf_path = None
         self.page_index = 0
-        self.dlist = None
         self.pdf_georefs = {}
         # library state: every markup lives in the library, in real-world coordinates
         self.lib = None
@@ -1527,6 +1562,9 @@ class Glyph:
         root.after_idle(self.restore_window_state)
         root.after(200, self.load_arg)
         root.after(2500, lambda: self.auto_check(launching=True))
+        self.tour = None
+        if not self.settings.get('tour_done') and not self.lib.live():
+            root.after(1200, self.start_tour)       # a new tech, nothing drawn yet
         root.bind('<FocusIn>', self.on_focus, add='+')
         if self.lib_note:
             root.after(600, lambda: messagebox.showwarning(APP, self.lib_note, parent=self.root))
@@ -1635,6 +1673,8 @@ class Glyph:
         menu.add_cascade(label='Setup', menu=m)
         m = tk.Menu(menu, tearoff=0)
         m.add_command(label='How to use', accelerator='F1', command=self.show_help)
+        m.add_command(label='Walkthrough', command=self.start_tour)
+        m.add_command(label='Licences', command=self.show_licences)
         m.add_command(label='Check for updates', command=lambda: self.check_updates(silent=False))
         m.add_command(label='About', command=self.show_about)
         menu.add_cascade(label='Help', menu=m)
@@ -1657,6 +1697,7 @@ class Glyph:
         tk.Frame(ribbon, bg=LINE, height=1).pack(fill='x')
         self.tabs, self.tab_buttons, self.tab_lines, self.tab = {}, {}, {}, None
         self.icon_refs = []
+        self.ribbon = {}                # ribbon buttons by label, for the walkthrough
 
         def add_tab(name):
             frame = tk.Frame(self.tab_body, bg=PANEL)
@@ -1700,6 +1741,7 @@ class Glyph:
                     b.config(bg=PANEL, highlightbackground=PANEL)
             b.bind('<Enter>', enter)
             b.bind('<Leave>', leave)
+            self.ribbon[label] = b
             return b
 
         t = add_tab('Map')
@@ -1743,12 +1785,13 @@ class Glyph:
         rbtn(g, 'redo', 'Redo', self.redo)
         g = group(t, 'Options')
         self.snap_btn = rbtn(g, 'snap', 'Snapping', self.toggle_snap)
-        rbtn(g, 'pin', 'This Map Only', self.toggle_map_only)
+        rbtn(g, 'pin', 'Pin To Map', self.toggle_map_only)
 
         t = add_tab('Share')
         g = group(t, 'Export')
         rbtn(g, 'share', 'Share Export', self.share_zip, True)
         rbtn(g, 'pdf', 'Save PDF', self.save_pdf)
+        rbtn(g, 'check', 'Check Markups', self.check_markups)
         rbtn(g, 'globe', 'KMZ', self.export_kmz)
         g = group(t, 'Library')
         rbtn(g, 'list', 'Inventory', self.show_inventory)
@@ -2208,7 +2251,7 @@ class Glyph:
                 pass
         if page not in self.pdf_georefs and self.doc:
             try:
-                self.pdf_georefs[page] = geo.read_page_georefs(self.doc, self.doc[page])
+                self.pdf_georefs[page] = geo.read_page_georefs(self.doc, page)
             except Exception:
                 self.pdf_georefs[page] = []
         return self.pdf_georefs.get(page, [])
@@ -2220,7 +2263,7 @@ class Glyph:
             refs = self.pdf_georefs.get(page)
             if refs is None:
                 try:
-                    refs = self.pdf_georefs[page] = geo.read_page_georefs(self.doc, self.doc[page])
+                    refs = self.pdf_georefs[page] = geo.read_page_georefs(self.doc, page)
                 except Exception:
                     refs = self.pdf_georefs[page] = []
             if refs:
@@ -2474,7 +2517,7 @@ class Glyph:
         boxes = []
         for g in refs:
             try:
-                boxes.append(g.lonlat_box(g.bbox or tuple(self.page().rect)))
+                boxes.append(g.lonlat_box(g.bbox or self.page_rect()))
             except Exception:
                 boxes.append(None)
         layers = {l['id'] for l in self.schema['layers']}
@@ -2511,7 +2554,7 @@ class Glyph:
                     pts = [list(g.from_lonlat(lon, lat)) for lon, lat in rec['pts']]
                 except (ValueError, ZeroDivisionError, OverflowError):
                     continue
-                x0, y0, x1, y1 = g.bbox or tuple(self.page().rect)
+                x0, y0, x1, y1 = g.bbox or self.page_rect()
                 if max(p[0] for p in pts) < x0 or min(p[0] for p in pts) > x1 or \
                         max(p[1] for p in pts) < y0 or min(p[1] for p in pts) > y1:
                     continue
@@ -2632,23 +2675,12 @@ class Glyph:
             self.open_pdf(path)
 
     def load_document(self, path):
-        candidate = fitz.open(path)
-        try:
-            if not candidate.is_pdf:
-                raise ValueError('This file is not a PDF.')
-            if candidate.needs_pass:
-                raise ValueError('Password-protected PDF. Please unlock it first.')
-            if candidate.page_count == 0:
-                raise ValueError('The PDF contains no pages.')
-        except Exception:
-            candidate.close()
-            raise
+        candidate = pdfdoc.Doc(path)        # raises ValueError with a readable reason
         if self.doc:
             self.doc.close()
         self.doc, self.pdf_path = candidate, path
         self.pdf_georefs = {}
         self.page_index = 0
-        self.dlist = None
         self.base_cache = None
         self.settings['last_dir'] = os.path.dirname(path)
 
@@ -2720,8 +2752,8 @@ class Glyph:
             self.lib.merge(other)
             self.save()
             self.swatches = {}
-        pdfsave.remove_drawn(self.doc)      # only in memory: the live markups take their place
-        self.dlist = self.base_cache = None
+        self.doc.without_ours()     # only in memory: the live markups take their place
+        self.base_cache = None
 
     def ask_block(self):
         if self.doc and not self.block and self.page_georefs():
@@ -2916,7 +2948,7 @@ class Glyph:
             except (TypeError, ValueError):
                 pass
         try:
-            src = fitz.open(pdf_path)
+            src = pdfdoc.Doc(pdf_path)
             fp = library.fingerprint(pdf_path)
         except Exception as exc:
             messagebox.showerror(APP + ' — Import failed', str(exc), parent=self.root)
@@ -2936,7 +2968,7 @@ class Glyph:
                         refs = []
                         if len(gcps.get(page, [])) >= 2 and zone:
                             refs = [geo.manual_georef(gcps[page], zone)]
-                        refs_by_page[page] = refs or geo.read_page_georefs(src, src[page])
+                        refs_by_page[page] = refs or geo.read_page_georefs(src, page)
                     refs = refs_by_page[page]
                     rec = {'layer': f['layer'], 'attrs': {str(k): str(v) for k, v in (f.get('attrs') or {}).items()},
                            'values': dict(vals), 'only': None, 'doc': fp, 'doc_name': os.path.basename(pdf_path),
@@ -3013,10 +3045,44 @@ class Glyph:
         if not feats:
             messagebox.showinfo(APP, 'Nothing matches that choice.', parent=self.root)
             return
+        if not self.review(feats):
+            return
         name = self.project_name() if scope != 'all' else (self.lib.data.get('name') or 'GlyphPDF')
         what = {'map': 'markups on the map ' + os.path.basename(self.pdf_path or ''),
                 'block': 'markups for block ' + self.block, 'all': 'the whole library'}[scope]
         self.write_zip(feats, ids, loose, name, what, database)
+
+    def review(self, feats, action='Send anyway'):
+        """Show what looks unfinished. True to carry on."""
+        found = checks.review(feats, self.schema['layers'], sch.block_field(self.schema))
+        return not found or bool(ReviewDialog(self.root, self, found, action).run())
+
+    def check_markups(self):
+        """The same look-over on request."""
+        self.finish_draft()
+        self.apply_attr_pane()
+        feats = self.export_set('map' if self.doc else 'all')[0]
+        if feats and self.review(feats, None) and not checks.review(feats, self.schema['layers'], sch.block_field(self.schema)):
+            messagebox.showinfo(APP, 'Nothing looks unfinished in %d markup%s.' % (len(feats), '' if len(feats) == 1 else 's'),
+                                parent=self.root)
+        elif not feats:
+            messagebox.showinfo(APP, 'There are no markups to check yet.', parent=self.root)
+
+    def show_markup(self, fid):
+        """Centre on a markup of this map and select it. False when it is not on this page."""
+        f = next((x for x in self.features if x['id'] == fid), None)
+        if not f:
+            return False
+        self.show_tab('Edit')
+        self.set_mode('select')
+        self.selected = fid
+        cx = (min(p[0] for p in f['pts']) + max(p[0] for p in f['pts'])) / 2
+        cy = (min(p[1] for p in f['pts']) + max(p[1] for p in f['pts'])) / 2
+        self.scale = max(self.scale, 2.0)
+        self.ox = self.canvas.winfo_width() / 2 - cx * self.scale
+        self.oy = self.canvas.winfo_height() / 2 - cy * self.scale
+        self.redraw()
+        return True
 
     def records_to_features(self, ids):
         """Export features for hand-picked library records: (features, ids kept, number not georeferenced)."""
@@ -3122,6 +3188,8 @@ class Glyph:
         if not ids:
             messagebox.showinfo(APP, 'There are no visible markups on this PDF to save.', parent=self.root)
             return
+        if not self.review(self.records_to_features(ids)[0], 'Save anyway'):
+            return
         stem = os.path.splitext(os.path.basename(self.pdf_path))[0]
         path = filedialog.asksaveasfilename(
             parent=self.root, initialdir=self.start_dir(), defaultextension='.pdf', title='Save PDF with markups',
@@ -3138,19 +3206,7 @@ class Glyph:
         sub.data['schema'] = dict(sch.subset_used(self.schema, {r['layer'] for r in sub.data['features'].values()}))
         package = {'format': pdfsave.FORMAT, 'version': 1, 'fp': self.fp, 'record': record, 'library': sub.to_text()}
         try:
-            target = path + '.new' if same else path
-            done = pdfsave.save_copy(self.pdf_path, target, pages, package, placed)
-            if same:            # saving over the marked-up copy that is open: let go of it, swap, take it up again
-                self.doc.close()
-                try:
-                    os.replace(target, path)
-                finally:
-                    self.doc = fitz.open(path)
-                    pdfsave.remove_drawn(self.doc)
-                    self.dlist = self.base_cache = None
-                    if os.path.exists(target):
-                        os.remove(target)
-                self.redraw()
+            done = pdfsave.save_copy(self.pdf_path, path, pages, package, placed)
         except Exception as exc:
             messagebox.showerror(APP, 'The PDF could not be saved. If that file is open in another program, close it '
                                  'or pick another name.\n\n%s' % exc, parent=self.root)
@@ -3571,8 +3627,9 @@ class Glyph:
                 return
 
     # ---------------------------------------------------------------- view
-    def page(self):
-        return self.doc[self.page_index]
+    def page_rect(self):
+        """(x0, y0, x1, y1) of the page on show, in page coordinates."""
+        return self.doc.rect(self.page_index)
 
     def p2s(self, x, y):
         return x * self.scale + self.ox, y * self.scale + self.oy
@@ -3588,7 +3645,6 @@ class Glyph:
             self.finish_draft()
             self.flush_view()
             self.page_index = new
-            self.dlist = None
             self.base_cache = None
             self.selected = None
             self.update_georef_banner()
@@ -3599,23 +3655,23 @@ class Glyph:
         if not self.doc:
             return
         self.root.update_idletasks()
-        r = self.page().rect
+        rx0, ry0, rx1, ry1 = self.page_rect()
         cw, ch = max(100, self.canvas.winfo_width()), max(100, self.canvas.winfo_height())
-        self.scale = max(MIN_ZOOM, min(MAX_ZOOM, min((cw - 30) / r.width, (ch - 30) / r.height)))
-        self.ox = (cw - r.width * self.scale) / 2 - r.x0 * self.scale
-        self.oy = (ch - r.height * self.scale) / 2 - r.y0 * self.scale
+        self.scale = max(MIN_ZOOM, min(MAX_ZOOM, min((cw - 30) / rx1, (ch - 30) / ry1)))
+        self.ox = (cw - rx1 * self.scale) / 2 - rx0 * self.scale
+        self.oy = (ch - ry1 * self.scale) / 2 - ry0 * self.scale
         self.view_changed()
 
     def fit_width(self):
         if not self.doc:
             return
         self.root.update_idletasks()
-        r = self.page().rect
+        rx0, ry0, rx1, ry1 = self.page_rect()
         cw = max(100, self.canvas.winfo_width())
         top = self.s2p(0, 0)[1]
-        self.scale = max(MIN_ZOOM, min(MAX_ZOOM, (cw - 30) / r.width))
-        self.ox = 15 - r.x0 * self.scale
-        self.oy = min(15 - r.y0 * self.scale, -max(r.y0, top) * self.scale + 15)
+        self.scale = max(MIN_ZOOM, min(MAX_ZOOM, (cw - 30) / rx1))
+        self.ox = 15 - rx0 * self.scale
+        self.oy = min(15 - ry0 * self.scale, -max(ry0, top) * self.scale + 15)
         self.view_changed()
 
     def zoom_by(self, factor, x=None, y=None):
@@ -3656,11 +3712,11 @@ class Glyph:
             self.compose()
 
     def visible_rect(self):
-        r = self.page().rect
+        rx0, ry0, rx1, ry1 = self.page_rect()
         cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
         x0, y0 = self.s2p(0, 0)
         x1, y1 = self.s2p(cw, ch)
-        x0, y0, x1, y1 = max(r.x0, x0), max(r.y0, y0), min(r.x1, x1), min(r.y1, y1)
+        x0, y0, x1, y1 = max(rx0, x0), max(ry0, y0), min(rx1, x1), min(ry1, y1)
         return (x0, y0, x1, y1) if x1 - x0 > 1e-6 and y1 - y0 > 1e-6 else None
 
     def draw_base(self, sharp):
@@ -3668,19 +3724,15 @@ class Glyph:
         c.delete('base')
         if not self.doc:
             return
-        r = self.page().rect
-        ax, ay = self.p2s(r.x0, r.y0)
-        bx, by = self.p2s(r.x1, r.y1)
+        rx0, ry0, rx1, ry1 = self.page_rect()
+        ax, ay = self.p2s(rx0, ry0)
+        bx, by = self.p2s(rx1, ry1)
         c.create_rectangle(ax - 1, ay - 1, bx + 1, by + 1, fill='white', outline='#b7bdc4', tags=('base', 'pagebg'))
         vis = self.visible_rect()
         if vis:
             try:
                 if sharp:
-                    if self.dlist is None:
-                        self.dlist = self.page().get_displaylist()
-                    pix = self.dlist.get_pixmap(matrix=fitz.Matrix(self.scale, self.scale),
-                                                clip=fitz.Rect(*vis), alpha=False)
-                    img = Image.frombytes('RGB', (pix.width, pix.height), pix.samples)
+                    img = self.doc.render(self.page_index, self.scale, vis)
                     self.base_cache = (img, vis, self.scale)
                     shown, place = img, vis
                 else:
@@ -4206,7 +4258,7 @@ class Glyph:
         if x1 - x0 < 1 or y1 - y0 < 1:
             return
         try:
-            text = self.page().get_textbox(fitz.Rect(x0, y0, x1, y1)).strip()
+            text = self.doc.text_in(self.page_index, (x0, y0, x1, y1)).strip()
         except Exception:
             text = ''
         if text:
@@ -4348,6 +4400,31 @@ class Glyph:
         self.project_settings()
 
     # ---------------------------------------------------------------- help
+    def start_tour(self):
+        if self.tour:
+            return
+
+        def done():
+            self.tour = None
+            self.settings['tour_done'] = True
+            self.write_settings()
+        self.tour = tour.Tour(self, {'mark': '#ff8a1f', 'accent': ACCENT, 'text': TEXT, 'muted': MUTED}, semi, FONT,
+                              make_button, done)
+
+    def show_licences(self):
+        try:
+            with open(resource('THIRD_PARTY.txt'), encoding='utf-8') as handle:
+                text = handle.read()
+        except OSError:
+            text = 'The licence notices are missing from this copy.'
+        dlg = Dialog(self.root, 'Licences')
+        box = tk.Text(dlg.body, width=96, height=26, bg='#ffffff', fg=TEXT, font=(MONO, 9), relief='flat', wrap='word')
+        box.insert('1.0', text)
+        box.config(state='disabled')
+        box.pack()
+        make_button(dlg.buttons, 'Close', dlg.cancel, True, padx=24).pack(side='right')
+        dlg.run()
+
     def show_help(self):
         text = (
             'MARKING UP A MAP\n'

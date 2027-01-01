@@ -29,7 +29,7 @@ import symbols
 import updater
 
 APP = 'Glyph'
-VERSION = '1.8.5'
+VERSION = '1.8.6'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -1516,7 +1516,7 @@ class Glyph:
 
         self.main = tk.Frame(root, bg=LINE)
         self.main.pack(fill='both', expand=True)
-        side = tk.Frame(self.main, bg=PANEL2, width=286)
+        side = tk.Frame(self.main, bg=PANEL2, width=320)
         side.pack(side='left', fill='y', padx=(0, 1))
         side.pack_propagate(False)
         tk.Label(side, text='Contents', bg=PANEL2, fg=TEXT, font=semi(11),
@@ -1534,7 +1534,7 @@ class Glyph:
         self.filter_box.bind('<<ComboboxSelected>>', lambda e: self.set_filter())
         self.filter_var.set(FILTERS['all'])
         self.palette = ttk.Treeview(holder, columns=('n',), show='tree', selectmode='browse', style='Contents.Treeview')
-        self.palette.column('#0', width=226)
+        self.palette.column('#0', width=260)
         self.palette.column('n', width=34, anchor='e')
         self.palette.bind('<Button-1>', self.on_palette_click, add='+')
         psb = ttk.Scrollbar(holder, orient='vertical', command=self.palette.yview)
@@ -2811,7 +2811,10 @@ class Glyph:
 
     def on_manifest(self, manifest, err, silent):
         if err or not manifest:
-            if not silent:
+            if not silent and err == updater.NOT_PUBLISHED:
+                messagebox.showinfo(APP, 'No updates to install.\n\nYou have Glyph %s. Nothing has been published at the '
+                                         'update address yet.' % VERSION, parent=self.root)
+            elif not silent:
                 messagebox.showwarning(APP, 'Could not check for updates.\n\n%s' % err, parent=self.root)
             return
         handled = False

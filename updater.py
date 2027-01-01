@@ -25,6 +25,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 
 TIMEOUT = 8
@@ -49,9 +50,17 @@ def _open(url):
     return urllib.request.urlopen(req, timeout=TIMEOUT)
 
 
+NOT_PUBLISHED = 'No release has been published yet.'
+
+
 def fetch_manifest(url):
-    with _open(url) as resp:
-        data = json.loads(resp.read(1024 * 1024).decode('utf-8'))
+    try:
+        with _open(url) as resp:
+            data = json.loads(resp.read(1024 * 1024).decode('utf-8'))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:             # the address answers, but there is no release there
+            raise LookupError(NOT_PUBLISHED)
+        raise
     if not isinstance(data, dict) or 'version' not in data:
         raise ValueError('The update file is not in the expected format.')
     return data

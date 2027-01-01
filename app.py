@@ -1855,6 +1855,11 @@ class Glyph:
         root.after(400, self.take_requests)
         root.after(2500, lambda: self.auto_check(launching=True))
         self.tour = None
+        if not self.settings.get('list_rev'):           # once: harvest methods grouped, the block and its reserves last
+            self.settings['list_rev'] = 1
+            newer = sch.refine(self.schema, add=not self.schema['databases'])
+            if newer:
+                self.reorder(newer, 'The Logging Plan list now has Harvest methods, and the block and its reserves are at the bottom.')
         if not self.settings.get('tour_done') and not self.lib.live() and self.view == 'map' and len(sys.argv) < 2:
             root.after(1200, self.first_run)       # a new tech, nothing drawn yet
         root.bind('<FocusIn>', self.on_focus, add='+')
@@ -2129,8 +2134,13 @@ class Glyph:
         side.pack_propagate(False)
         tk.Label(side, text='Map markup', bg=PANEL2, fg=TEXT, font=semi(11),
                  anchor='w', padx=12).pack(fill='x', pady=(8, 0))
-        self.list_label = tk.Label(side, text='', bg=PANEL2, fg=ACCENT, font=(FONT, 9), anchor='w', padx=12, cursor='hand2')
-        self.list_label.pack(fill='x', pady=(0, 6))
+        line = tk.Frame(side, bg=PANEL2)
+        line.pack(fill='x', pady=(0, 6))
+        self.list_label = tk.Label(line, text='', bg=PANEL2, fg=ACCENT, font=(FONT, 9), anchor='w', padx=12, cursor='hand2')
+        self.list_label.pack(side='left')
+        self.sort_label = tk.Label(line, text='Sort  ▾', bg=PANEL2, fg=ACCENT, font=(FONT, 9), padx=12, cursor='hand2')
+        self.sort_label.pack(side='right')
+        self.sort_label.bind('<Button-1>', self.sort_menu)
         self.list_label.bind('<Button-1>', self.list_menu)
         tk.Frame(side, bg=LINE, height=1).pack(fill='x')
         self.block_label = tk.Label(side, text='', bg=PANEL2, fg=ACCENT, font=(FONT, 9), anchor='w',
@@ -2148,6 +2158,10 @@ class Glyph:
         self.palette.column('#0', width=260)
         self.palette.column('n', width=34, anchor='e')
         self.palette.bind('<Button-1>', self.on_palette_click, add='+')
+        self.palette.bind('<ButtonPress-3>', self.palette_menu)
+        self.palette.bind('<B1-Motion>', self.palette_drag)
+        self.palette.bind('<ButtonRelease-1>', self.palette_drop)
+        self.palette_held = self.palette_to = None
         psb = ttk.Scrollbar(holder, orient='vertical', command=self.palette.yview)
         self.palette.config(yscrollcommand=psb.set)
         psb.pack(side='right', fill='y')
@@ -4228,6 +4242,7 @@ class Glyph:
     def on_palette_click(self, event):
         """A click on a row's checkbox turns that feature type (or whole group) off or on."""
         iid = self.palette.identify_row(event.y)
+        self.palette_held, self.palette_to = (iid, event.y) if iid else None, None
         if not iid or self.palette.identify_column(event.x) != '#0':
             return None
         if 'image' not in str(self.palette.identify_element(event.x, event.y)):
@@ -4241,6 +4256,7 @@ class Glyph:
             probe -= 1
         if event.x - probe > 20:
             return None
+        self.palette_held = None
         if iid.startswith('group:'):
             ids = [l['id'] for l in self.schema['layers'] if 'group:' + sch.group_of(l) == iid]
             hide = not all(i in self.hidden for i in ids)
@@ -4258,6 +4274,76 @@ class Glyph:
             self.selected = None
         self.redraw()
         return 'break'
+
+    # ---- the order of the list, which is also what lies on top of what on the map
+    def reorder(self, new, say=None):
+        if [(l['id'], l.get('group')) for l in new['layers']] == [(l['id'], l.get('group')) for l in self.schema['layers']]:
+            return
+        self.schema = sch.normalise(new)
+        self.refresh_palette()
+        self.redraw()
+        self.save()
+        self.set_status(say or 'The list order is saved.   Things higher in the list are drawn over things of the same kind below them.')
+
+    def sort_menu(self, e=None):
+        m = tk.Menu(self.root, tearoff=0)
+        for text, how in (('A to Z', 'name'), ('Points, lines, areas', 'kind'), ('Most used first', 'used')):
+            m.add_command(label=text, command=lambda h=how: self.reorder(sch.arrange(self.schema, h, self.lib.counts_by_layer())))
+        if sch.BOTTOM in sch.groups(self.schema):
+            m.add_command(label='%s at the bottom' % sch.BOTTOM, command=lambda: self.reorder(sch.sink(self.schema)))
+        m.add_separator()
+        m.add_command(label='Or drag a name up or down', state='disabled')
+        m.tk_popup(self.sort_label.winfo_rootx(), self.sort_label.winfo_rooty() + self.sort_label.winfo_height())
+
+    def palette_menu(self, e):
+        iid = self.palette.identify_row(e.y)
+        if not iid:
+            return
+        beside = list(self.palette.get_children(self.palette.parent(iid)))
+        at = beside.index(iid)
+        m = tk.Menu(self.root, tearoff=0)
+        for text, to, after, can in (('Move up', at - 1, False, at > 0), ('Move down', at + 1, True, at < len(beside) - 1),
+                                     ('Move to the top', 0, False, at > 0), ('Move to the bottom', len(beside) - 1, True, at < len(beside) - 1)):
+            m.add_command(label=text, state='normal' if can else 'disabled',
+                          command=(lambda t=beside[to], a=after: self.reorder(sch.move(self.schema, iid, t, a))) if can else None)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def palette_drag(self, e):
+        held = self.palette_held
+        if not held or (abs(e.y - held[1]) < 8 and not self.palette_to):
+            return
+        if not 12 < e.y < self.palette.winfo_height() - 12:
+            self.palette.yview_scroll(-1 if e.y <= 12 else 1, 'units')
+        row = self.palette.identify_row(e.y)
+        if row and held[0].startswith('group:') and not row.startswith('group:'):
+            row = self.palette.parent(row) or row
+        box = self.palette.bbox(row) if row else None
+        for r in self.palette.tag_has('drop'):
+            self.palette.item(r, tags=[t for t in self.palette.item(r, 'tags') if t != 'drop'])
+        if not row or row == held[0]:
+            self.palette_to = (None, False)
+            return
+        # over the lower half of a row means after it; going down the list a whole group counts as its heading's lower half
+        after = bool(box) and e.y > box[1] + box[3] / 2
+        if held[0].startswith('group:'):
+            rows = list(self.palette.get_children())
+            after = rows.index(row) > rows.index(held[0])
+        self.palette_to = (row, after)
+        self.palette.item(row, tags=tuple(self.palette.item(row, 'tags')) + ('drop',))
+        self.palette.tag_configure('drop', background=BTN_ON)
+        self.palette.config(cursor='sb_v_double_arrow')
+
+    def palette_drop(self, e):
+        held, to, self.palette_held, self.palette_to = self.palette_held, self.palette_to, None, None
+        if not to:
+            return
+        self.palette.config(cursor='')
+        if self.mode == 'draw' and not self.draft:          # pressing the name had picked it up for drawing
+            self.set_mode('pan')
+        for r in self.palette.tag_has('drop'):
+            self.palette.item(r, tags=[t for t in self.palette.item(r, 'tags') if t != 'drop'])
+        if to[0]:
+            self.reorder(sch.move(self.schema, held[0], to[0], to[1]))
 
     def on_palette_select(self, event=None):
         sel = self.palette.selection()
@@ -4469,7 +4555,8 @@ class Glyph:
         layers = {l['id']: l for l in self.schema['layers']}
         order = {'polygon': 0, 'line': 1, 'slope': 2, 'point': 3}
         feats = [f for f in self.features if f['page'] == self.page_index and f['layer'] in layers and self.shown(f)]
-        feats.sort(key=lambda f: order[layers[f['layer']]['geometry']])
+        place = {l['id']: -i for i, l in enumerate(self.schema['layers'])}       # top of the list, top of the pile
+        feats.sort(key=lambda f: (order[layers[f['layer']]['geometry']], place[f['layer']]))
         img = base
         if feats:
             w, h = base.size

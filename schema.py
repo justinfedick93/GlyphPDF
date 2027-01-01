@@ -1,5 +1,6 @@
 """Feature lists for GlyphPDF: the default logging-plan list plus helpers."""
 import copy
+import hashlib
 import json
 import re
 import uuid
@@ -51,8 +52,6 @@ def _groups():
     table = (
         ('Field marks', 'Slope Arrow, Falling Corner, CMT, Den, Wildlife Tree, Nest, Blowdown, Rock, '
                         'Trappers Cabin, Slide, Swamp'),
-        ('Block and reserves', 'Block Boundary, Non Productive, Other Reserve, Wildlife Tree Reserve, RMZ, '
-                               'Machine Free Zone, Sensitive Soils, Caution Area, Hand Fall, Hoe Chuck'),
         ('Roads and landings', 'Existing Road, Existing Road - Upgrade, Proposed Permanent Road, '
                                'Proposed Temporary Road, Existing Culvert, Proposed Culvert, '
                                'Proposed Permanent Landing, Proposed Temporary Landing, Existing Landing, '
@@ -60,13 +59,19 @@ def _groups():
         ('Streams', 'Classifiable Stream, NCD, Reach Break'),
         ('Harvest system', 'Roadside Harvest, Yarding Direction, Skid Direction, Deflection Line, '
                            'Existing Trail, Proposed Backspar Trail, Proposed Skid Trail, '
-                           'Proposed Yarding Trail, Skid Bridge, Tail Tree, Tower Setting, Embankment, '
-                           'Gully, Ridge'),
+                           'Proposed Yarding Trail, Skid Bridge, Tail Tree, Tower Setting'),
+        ('Terrain', 'Embankment, Gully, Ridge'),
+        ('Harvest methods', 'Mechanical Fall, Hand Fall, Ground Skidding, Skidder Swing, Hoe Chuck, Grapple Yarding, '
+                            'Cable Yarding, Heli Yarding, Partial Cut'),
+        ('Block and reserves', 'Block Boundary, Non Productive, Other Reserve, Wildlife Tree Reserve, RMZ, '
+                               'Machine Free Zone, Sensitive Soils, Steep Slopes, Caution Area'),
     )
     return {name.strip(): group for group, names in table for name in names.split(',')}
 
 
 DEFAULT_GROUPS = _groups()
+BOTTOM = 'Block and reserves'       # everything else on a plan sits on these, so they go last
+METHODS = 'Harvest methods'
 
 
 def legend_schema():
@@ -135,6 +140,7 @@ def legend_schema():
         layer('Gully', L, hl, K, 1.3, 'gully'),
         layer('Ridge', L, hl, K, 1.5, 'ridge'),
     ]
+    layers += _new_types()
     for lyr in layers:
         lyr['group'] = DEFAULT_GROUPS.get(lyr['name'], 'Other')
     order = list(dict.fromkeys(DEFAULT_GROUPS.values()))
@@ -142,11 +148,48 @@ def legend_schema():
     return {'format': FORMAT, 'version': 3, 'name': 'Logging Plan', 'layers': layers}
 
 
+def _new_types():
+    """Types added to the logging plan list after its legend was drawn up. Hatch colours are all different."""
+    hg = 'HARVEST_POLYGON'
+    out = [layer(name, 'polygon', hg, color, 1.2, 'hatch', None, color) for name, color in (
+        ('Mechanical Fall', '#2f9e44'), ('Ground Skidding', '#a0522d'), ('Skidder Swing', '#e8590c'), ('Grapple Yarding', '#1971c2'),
+        ('Cable Yarding', '#e03131'), ('Heli Yarding', '#7048e8'), ('Partial Cut', '#0ca678'), ('Steep Slopes', '#5b6470'))]
+    for lyr in out:
+        lyr['id'] = hashlib.sha1(('Logging Plan|' + lyr['name']).encode('utf-8')).hexdigest()[:8]
+    return out
+
+
+def refine(schema, add=True):
+    """A logging plan list brought up to date: harvest methods in their own group, the block and reserves last.
+
+    Returns None when it is not that kind of list or already is. `add` puts in the newer types as well.
+    """
+    names = {l['name'] for l in schema['layers']}
+    if not {'Hand Fall', 'Hoe Chuck', 'Block Boundary'} <= names or METHODS in groups(schema):
+        return None
+    out = copy.deepcopy(schema)
+    for lyr in out['layers']:
+        if lyr.get('group') in ('Block and reserves', 'Harvest system'):        # never a group the person made
+            lyr['group'] = DEFAULT_GROUPS.get(lyr['name'], lyr['group'])
+    if add:
+        taken = {l['id'] for l in out['layers']}
+        out['layers'] += [dict(l, group=DEFAULT_GROUPS[l['name']]) for l in _new_types() if l['name'] not in names and l['id'] not in taken]
+    order = list(dict.fromkeys(DEFAULT_GROUPS.values()))
+    own = [g for g in groups(out) if g not in order]
+    order = order[:-1] + own + order[-1:]
+    within = list(DEFAULT_GROUPS)
+    was = {l['id']: i for i, l in enumerate(out['layers'])}
+    out['layers'].sort(key=lambda l: (order.index(group_of(l)),
+                                      within.index(l['name']) if group_of(l) in (METHODS, BOTTOM) and l['name'] in within else len(within), was[l['id']]))
+    return normalise(out)
+
+
 def default_schema():
     """The built-in list: the legend's feature types and symbols, with no database attached."""
     try:
         import default_list
-        return normalise(default_list.load())
+        base = normalise(default_list.load())
+        return refine(base) or base
     except Exception:
         return normalise(legend_schema())
 
@@ -364,6 +407,60 @@ def slope_anchor(pts, lyr):
 
 def group_of(lyr):
     return lyr.get('group') or 'Other'
+
+
+def arrange(schema, how, counts=None):
+    """A copy of the list in another order: 'name', 'kind' (points, lines, areas) or 'used' (most drawn first)."""
+    out = copy.deepcopy(schema)
+    rank = {n: i for i, n in enumerate(groups(schema))}
+    kinds, counts = {'point': 0, 'slope': 0, 'line': 1, 'polygon': 2}, counts or {}
+    totals = {}
+    for l in out['layers']:
+        totals[group_of(l)] = totals.get(group_of(l), 0) + counts.get(l['id'], 0)
+    keys = {'name': lambda l: (group_of(l).lower() == BOTTOM.lower(), group_of(l).lower(), l['name'].lower()),
+            'kind': lambda l: (rank[group_of(l)], kinds[l['geometry']], l['name'].lower()),
+            'used': lambda l: (-totals[group_of(l)], rank[group_of(l)], -counts.get(l['id'], 0), l['name'].lower())}
+    out['layers'].sort(key=keys[how])
+    return out
+
+
+def move(schema, what, where, after=False):
+    """A copy of the list with a type or group moved next to another.
+
+    `what` and `where` are a type's id, or 'group:<name>'. A type dropped on a group or on a
+    type in another group joins that group. Groups only move among groups.
+    """
+    out = copy.deepcopy(schema)
+    order = groups(out)
+    by = {l['id']: l for l in out['layers']}
+    if what.startswith('group:'):
+        name = what[6:]
+        to = where[6:] if where.startswith('group:') else group_of(by[where])
+        if name == to:
+            return out
+        order.remove(name)
+        order.insert(order.index(to) + (1 if after else 0), name)
+    else:
+        lyr = by[what]
+        if where == what:
+            return out
+        out['layers'].remove(lyr)
+        if where.startswith('group:'):
+            lyr['group'] = where[6:]
+            at = next((i for i, l in enumerate(out['layers']) if group_of(l) == where[6:]), len(out['layers']))
+        else:
+            lyr['group'] = by[where].get('group', '')
+            at = out['layers'].index(by[where]) + (1 if after else 0)
+        out['layers'].insert(at, lyr)
+    out['layers'].sort(key=lambda l: order.index(group_of(l)))
+    return out
+
+
+def sink(schema, name=None):
+    """A copy with one group at the bottom of the list (the block and its reserves, which everything else sits on)."""
+    out = copy.deepcopy(schema)
+    out['layers'].sort(key=lambda l: group_of(l) == (name or BOTTOM))
+    return out
 
 
 def groups(schema):

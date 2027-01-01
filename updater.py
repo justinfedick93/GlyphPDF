@@ -51,6 +51,19 @@ def _open(url):
 
 
 NOT_PUBLISHED = 'No release has been published yet.'
+EVERY = {'launch': None, 'hour': 3600, 'day': 86400, 'week': 7 * 86400}     # seconds between automatic checks
+
+
+def check_due(every, last, now, launching):
+    """Is an automatic check due? `last` is the time of the last one that got an answer."""
+    wait = EVERY.get(every)
+    if wait is None:
+        return launching
+    try:
+        last = float(last or 0)
+    except (TypeError, ValueError):
+        last = 0
+    return last > now or now - last >= wait     # a clock set back never blocks checking
 
 
 def fetch_manifest(url):
@@ -124,16 +137,16 @@ def clean_environment(env=None):
     return env
 
 
-def installer_command(setup):
+def installer_command(setup, relaunch=True):
     """Progress window only, no questions; RELAUNCH is read by installer.iss."""
-    return [setup, '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH=1']
+    return [setup, '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH=%d' % bool(relaunch)]
 
 
-def run_installer(setup, sha256):
+def run_installer(setup, sha256, relaunch=True):
     """Windows, packaged app only: start the downloaded installer as Glyph closes.
 
     The installer asks for administrator approval, waits for Glyph.exe to be
-    released, replaces it and starts Glyph again. If approval is refused the
+    released, replaces it and, with `relaunch`, starts Glyph again. If approval is refused the
     installed version is left as it was.
     """
     digest = hashlib.sha256()           # it may have sat in the temp folder for hours
@@ -145,4 +158,4 @@ def run_installer(setup, sha256):
     if sys.platform.startswith('win'):
         import ctypes
         ctypes.windll.kernel32.SetDllDirectoryW(None)       # also inherited from the one-file program
-    subprocess.Popen(installer_command(setup), env=clean_environment(), cwd=os.path.dirname(setup), close_fds=True)
+    subprocess.Popen(installer_command(setup, relaunch), env=clean_environment(), cwd=os.path.dirname(setup), close_fds=True)

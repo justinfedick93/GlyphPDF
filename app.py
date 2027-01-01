@@ -10,6 +10,7 @@ import subprocess
 import sys
 import zipfile
 import threading
+import time
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
@@ -29,7 +30,7 @@ import symbols
 import updater
 
 APP = 'Glyph'
-VERSION = '1.8.6'
+VERSION = '1.8.7'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -1260,7 +1261,10 @@ class Glyph:
         self.swatches = {}
         self.group_open = {}
         self.autosave_job = None
-        self.pending_update = None
+        self.pending_update = None      # (installer, sha256, version) once downloaded and verified
+        self.relaunch = False
+        self.updating = False
+        self.update_declined = set()    # not asked about again until Glyph is restarted
 
         self.build_ui()
         self.refresh_attr_pane(force=True)
@@ -1269,8 +1273,7 @@ class Glyph:
         self.update_title()
         root.after_idle(self.restore_window_state)
         root.after(200, self.load_arg)
-        if self.settings.get('check_updates', True):
-            root.after(2500, lambda: self.check_updates(silent=True))
+        root.after(2500, lambda: self.auto_check(launching=True))
         if self.lib_note:
             root.after(600, lambda: messagebox.showwarning(APP, self.lib_note, parent=self.root))
 
@@ -1389,6 +1392,8 @@ class Glyph:
         self.logo_small = self.logo(22)
         tk.Label(tabbar, image=self.logo_small, text=' Glyph', compound='left', bg=PANEL2, fg=TEXT, font=semi(12),
                  padx=14, pady=4).pack(side='left')
+        self.update_note = tk.Label(tabbar, bg=BTN_ON, fg=ACCENT, font=semi(9), padx=12, pady=4, cursor='hand2')
+        self.update_note.bind('<Button-1>', lambda e: self.on_update_note())
         tk.Frame(ribbon, bg=LINE, height=1).pack(fill='x')
         self.tab_body = tk.Frame(ribbon, bg=PANEL, height=92)
         self.tab_body.pack(fill='x')
@@ -1861,7 +1866,7 @@ class Glyph:
             self.doc.close()
         if self.pending_update:
             try:
-                updater.run_installer(*self.pending_update)
+                updater.run_installer(*self.pending_update[:2], relaunch=self.relaunch)
             except Exception as exc:
                 messagebox.showwarning(APP, 'The update could not be started. Glyph will offer it again next time.'
                                        '\n\n%s' % exc, parent=self.root)
@@ -2740,7 +2745,8 @@ class Glyph:
         b = dlg.body
         full = tk.BooleanVar(value=bool(self.settings.get('pane_details')))
         snap = tk.BooleanVar(value=self.settings.get('snap', True))
-        auto = tk.BooleanVar(value=self.settings.get('check_updates', True))
+        auto = tk.BooleanVar(value=self.auto_update())
+        every = tk.StringVar(value=self.EVERY_NAMES[self.update_every()])
         url = tk.StringVar(value=self.update_url())
 
         def check(var, text, hint):
@@ -2755,7 +2761,14 @@ class Glyph:
         dlg.label(b, 'Drawing', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
         check(snap, 'Snap to existing vertices', 'New points jump onto a nearby corner of another markup.')
         dlg.label(b, 'Updates', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
-        check(auto, 'Check for updates when Glyph starts', 'Glyph asks before downloading anything.')
+        check(auto, 'Update automatically',
+              'On: new versions download in the background and install when you close Glyph.\n'
+              'Windows asks for administrator approval. Off: Glyph asks before downloading.')
+        row = tk.Frame(b, bg=BG)
+        row.pack(anchor='w', pady=(0, 10))
+        dlg.label(row, 'Check for updates').pack(side='left', padx=(0, 10))
+        ttk.Combobox(row, textvariable=every, values=list(self.EVERY_NAMES.values()), state='readonly', width=24,
+                     font=(FONT, 10)).pack(side='left')
         dlg.label(b, 'Update address (https)').pack(anchor='w')
         e = dlg.entry(b, url, 70)
         e.pack(anchor='w', ipady=3, pady=(3, 0))
@@ -2763,7 +2776,9 @@ class Glyph:
         def ok():
             self.settings['pane_details'] = bool(full.get())
             self.settings['snap'] = bool(snap.get())
-            self.settings['check_updates'] = bool(auto.get())
+            self.settings['auto_update'] = bool(auto.get())
+            self.settings['update_every'] = next(k for k, v in self.EVERY_NAMES.items() if v == every.get())
+            self.settings.pop('check_updates', None)        # replaced by the two settings above
             self.settings['update_url'] = url.get().strip()
             self.write_settings()
             self.snap_on.set(bool(snap.get()))
@@ -2775,6 +2790,44 @@ class Glyph:
         if dlg.run():
             self.apply_attr_pane()
             self.refresh_attr_pane(force=True)
+
+    EVERY_NAMES = {'launch': 'Every time I launch', 'hour': 'Every hour', 'day': 'Every day', 'week': 'Every week',
+                   'never': 'Never'}
+
+    def auto_update(self):
+        return bool(self.settings.get('auto_update', True))
+
+    def update_every(self):
+        every = self.settings.get('update_every')
+        if every in self.EVERY_NAMES:
+            return every
+        return 'launch' if self.settings.get('check_updates', True) else 'never'    # the setting before 1.8.7
+
+    def auto_check(self, launching=False):
+        """Check when the chosen interval has passed, at start-up and while Glyph stays open."""
+        self.root.after(5 * 60 * 1000, self.auto_check)
+        every = self.update_every()
+        if every != 'never' and not self.updating and updater.check_due(
+                every, self.settings.get('last_update_check'), time.time(), launching):
+            self.check_updates(silent=True)
+
+    def show_update_note(self, text):
+        self.update_note.config(text=text)
+        self.update_note.pack(side='right', padx=10, pady=4)
+
+    def on_update_note(self):
+        if self.pending_update:
+            self.offer_restart()
+        else:
+            self.check_updates(silent=False)
+
+    def offer_restart(self):
+        if messagebox.askyesno(APP, 'Glyph %s is ready. It is installed when Glyph closes, and Windows will ask for '
+                               'administrator approval.\n\nClose and update now?' % self.pending_update[2],
+                               parent=self.root):
+            self.relaunch = True
+            self.close_app()
+            self.relaunch = False       # still here: closing was cancelled
 
     def check_updates(self, silent=True):
         url = self.update_url()
@@ -2810,6 +2863,12 @@ class Glyph:
         self.root.after(150, poll)
 
     def on_manifest(self, manifest, err, silent):
+        if silent and (self.draft or self.root.grab_current()):     # never interrupt drawing or an open dialog
+            self.root.after(20000, lambda: self.on_manifest(manifest, err, silent))
+            return
+        if manifest or err == updater.NOT_PUBLISHED:
+            self.settings['last_update_check'] = time.time()
+            self.write_settings()
         if err or not manifest:
             if not silent and err == updater.NOT_PUBLISHED:
                 messagebox.showinfo(APP, 'No updates to install.\n\nYou have Glyph %s. Nothing has been published at the '
@@ -2818,22 +2877,42 @@ class Glyph:
                 messagebox.showwarning(APP, 'Could not check for updates.\n\n%s' % err, parent=self.root)
             return
         handled = False
-        if updater.is_newer(manifest['version'], VERSION):
+        version = str(manifest['version'])
+        newer = updater.is_newer(version, VERSION)
+        if newer and self.pending_update and self.pending_update[2] == version:
+            handled = True
+            if not silent:
+                self.offer_restart()
+        elif newer and self.updating:
+            handled = True
+            if not silent:
+                messagebox.showinfo(APP, 'Glyph %s is already downloading.' % version, parent=self.root)
+        elif newer and silent and self.auto_update():
+            handled = True
+            if updater.can_self_update():
+                self.download_update(manifest, quiet=True)
+            else:
+                self.show_update_note('Glyph %s is available' % version)
+        elif newer and not (silent and version in self.update_declined):
             handled = True
             notes = str(manifest.get('notes') or '').strip()
             if messagebox.askyesno(APP, 'Glyph %s is available (you have %s).%s\n\nDownload it now?' % (
                     manifest['version'], VERSION, '\n\n' + notes if notes else ''), parent=self.root):
                 self.download_update(manifest)
+            else:
+                self.update_declined.add(version)
         fl = manifest.get('feature_list') if isinstance(manifest.get('feature_list'), dict) else None
         try:
             newer_list = fl and int(fl.get('revision') or 0) > int(self.schema.get('revision') or 0)
         except (TypeError, ValueError):
             newer_list = False
-        if newer_list and fl.get('url'):
+        if newer_list and fl.get('url') and not (silent and fl['url'] in self.update_declined):
             handled = True
             if messagebox.askyesno(APP, 'An updated feature list is available. Use it?\n\nMarkups already drawn are kept.',
                                    parent=self.root):
                 self.fetch_feature_list(fl['url'])
+            else:
+                self.update_declined.add(fl['url'])
         if not handled and not silent:
             messagebox.showinfo(APP, 'Glyph %s is up to date.' % VERSION, parent=self.root)
 
@@ -2854,26 +2933,33 @@ class Glyph:
         self.refresh_palette()
         self.redraw()
 
-    def download_update(self, manifest):
-        self.set_status('Downloading Glyph %s…' % manifest['version'])
+    def download_update(self, manifest, quiet=False):
+        """`quiet`: an automatic update, which reports in the tab strip instead of asking."""
+        self.updating = True
+        if not quiet:
+            self.set_status('Downloading Glyph %s…' % manifest['version'])
 
         self.in_background(lambda: updater.download(manifest.get('url'), manifest.get('sha256')),
-                           lambda path, err: self.on_download(manifest, path, err))
+                           lambda path, err: self.on_download(manifest, path, err, quiet))
 
-    def on_download(self, manifest, path, err):
-        self.set_status()
+    def on_download(self, manifest, path, err, quiet=False):
+        self.updating = False
+        if not quiet:
+            self.set_status()
         if err:
+            if quiet:                   # tried again at the next check; the button reports the reason
+                self.show_update_note('Glyph %s is available' % manifest['version'])
+                return
             messagebox.showwarning(APP, 'The update was not installed.\n\n%s' % err, parent=self.root)
             return
         if not updater.can_self_update():
             messagebox.showinfo(APP, 'The update was downloaded and verified:\n\n%s\n\nThis copy is not a packaged '
                                 'Windows program, so replace it by hand.' % path, parent=self.root)
             return
-        self.pending_update = (path, manifest.get('sha256'))
-        if messagebox.askyesno(APP, 'Glyph %s is ready. It is installed when Glyph closes, and Windows will ask for '
-                               'administrator approval.\n\nClose and update now?'
-                               % manifest['version'], parent=self.root):
-            self.close_app()
+        self.pending_update = (path, manifest.get('sha256'), str(manifest['version']))
+        self.show_update_note('Glyph %s is ready: installs when you close' % manifest['version'])
+        if not quiet:
+            self.offer_restart()
 
     @staticmethod
     def reveal(path):

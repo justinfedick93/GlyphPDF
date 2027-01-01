@@ -70,7 +70,10 @@ coordinates under the cursor.
 PREFERENCES
 Setup > Preferences, per computer: show the full attribute table for the
 selected markup (off by default, so a tech sees only what they fill in),
-snapping, whether to check for updates at start-up, and the update address.
+snapping, updates, and the update address. "Update automatically" (on by default)
+downloads new versions in the background and installs them when Glyph closes;
+with it off, Glyph asks first. Glyph checks every time it is launched, every
+hour, every day, every week or never.
 Help > About shows the version, where Glyph is installed and which library is
 in use.
 
@@ -135,10 +138,10 @@ library in Documents.
 
 Updates come from the GitHub repository's Releases. config.json points at
    https://github.com/justinfedick93/GlyphPDF/releases/latest/download/latest.json
-Each installed copy checks that address when it starts, offers a newer
-version, downloads its installer and refuses it unless its sha256 matches. When
-Glyph closes the installer runs: Windows asks for administrator approval, the
-program is replaced and Glyph opens again. If approval is refused, the current
+Each installed copy checks that address as set in Preferences, downloads a newer
+version's installer and refuses it unless its sha256 matches. When Glyph closes
+the installer runs: Windows asks for administrator approval and the program is
+replaced. Glyph opens again if you chose "Close and update now". If approval is refused, the current
 version stays (it has to be started again by hand) and the update is offered
 again next time.
 

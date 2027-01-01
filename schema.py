@@ -380,6 +380,11 @@ def subset(schema, wanted, name=None):
     return out
 
 
+def without_databases(schema):
+    """The list without any office database setup."""
+    return subset_used(schema, {l['id'] for l in schema['layers']})
+
+
 def subset_used(schema, layer_ids):
     """Only the given feature types, without any office database mapping: for files that leave the office."""
     out = copy.deepcopy(schema)

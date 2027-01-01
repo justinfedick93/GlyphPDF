@@ -187,6 +187,11 @@ class Exports(Folder):
         self.assertEqual(rows[1], 1)
         with zipfile.ZipFile(self.path('x.zip')) as z:
             name = next(n for n in z.namelist() if n.endswith('.gpkg'))
+            self.assertNotIn('Office', ' '.join(z.namelist()))
+            for n in z.namelist():
+                if n.endswith(('.txt', '.gfl', '.glyphlib')):
+                    self.assertNotIn('Office', z.read(n).decode('utf-8'), n)
+            self.assertNotIn('Office', ' '.join(rows[0]))
             z.extract(name, self.dir)
         db = sqlite3.connect(self.path(name))
         self.assertEqual(db.execute('select Feature, Percent_, Angle, Plan_Label from FIELDPOINT').fetchall(),

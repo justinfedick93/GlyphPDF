@@ -11,6 +11,7 @@ import shapefile  # pyshp
 
 import geo
 import gpkg
+import schema as sch
 
 
 def _anchor(pts, how):
@@ -268,12 +269,13 @@ def database_tables(schema, database, features, to_utm, values):
     return tables, skipped, left_out
 
 
-def _folder(name):
-    return re.sub(r'[^A-Za-z0-9_]+', '_', name).strip('_') or 'database'
+def _label(i, count):
+    """What a database is called in an export. Its own name stays in the feature list."""
+    return 'Logging Plan' if count == 1 else 'Logging Plan %d' % (i + 1)
 
 
 def export_zip(zip_path, project_name, project_json, schema, features, to_utm, zone, values, block,
-               notes, only_database=None, extra_files=()):
+               notes, extra_files=()):
     """Bundle everything the office needs into one zip.
 
     Lists with databases attached get, per database, a GeoPackage with the exact
@@ -288,18 +290,19 @@ def export_zip(zip_path, project_name, project_json, schema, features, to_utm, z
              'CRS:      NAD83 UTM zone %dN (EPSG:%d)' % (zone, geo.utm_epsg(zone)), '']
     lines += notes
     summary, total, skipped_all = [], 0, 0
-    databases = [d for d in schema.get('databases') or [] if not only_database or d['name'] == only_database]
+    databases = schema.get('databases') or []
     with tempfile.TemporaryDirectory() as tmp:
         files = []      # (path on disk, path in zip)
         if databases:
-            for d in databases:
+            for i, d in enumerate(databases):
+                label = _label(i, len(databases))
                 tables, skipped, left_out = database_tables(schema, d, features, to_utm, values)
                 skipped_all = max(skipped_all, skipped)
-                folder = _folder(d['name'])
+                folder = label.replace(' ', '_')
                 os.makedirs(os.path.join(tmp, folder, 'shapefiles'))
                 n = sum(len(t['rows']) for t in tables)
                 total = max(total, n)
-                lines += ['', d['name'], '-' * len(d['name'])]
+                lines += ['', label, '-' * len(label)]
                 if tables:
                     gp_name = '%s_%s.gpkg' % (project_name, folder)
                     gpkg.write(os.path.join(tmp, folder, gp_name), zone, tables)
@@ -326,7 +329,7 @@ def export_zip(zip_path, project_name, project_json, schema, features, to_utm, z
                 if not tables:
                     lines.append('  (nothing drawn that belongs in this database)')
                 summary.append('%s: %d feature%s in %d feature class%s' % (
-                    d['name'], n, '' if n == 1 else 's', len(tables), '' if len(tables) == 1 else 'es'))
+                    label, n, '' if n == 1 else 's', len(tables), '' if len(tables) == 1 else 'es'))
             lines += ['', 'Angle on slope points: 0 = north, 90 = east, clockwise, whole degrees, from UTM grid north.']
         else:
             tables, skipped_all = plain_tables(schema, features, to_utm, block)
@@ -350,7 +353,7 @@ def export_zip(zip_path, project_name, project_json, schema, features, to_utm, z
         lines += ['', project_name + '.glyphlib holds the same markups for GlyphPDF: File > Import > GlyphPDF library merges',
                   'them into your own library without duplicating anything already there.']
         extra = {'README.txt': '\n'.join(lines) + '\n', project_name + '.glyphlib': project_json,
-                 project_name + '_feature_list.gfl': json.dumps(schema, indent=1)}
+                 project_name + '_feature_list.gfl': json.dumps(sch.without_databases(schema), indent=1)}
         for name, text in extra.items():
             with open(os.path.join(tmp, name), 'w', encoding='utf-8') as handle:
                 handle.write(text)

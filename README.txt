@@ -162,12 +162,24 @@ THE DOCUMENT VIEW
 - Fill in forms; save the entries as a table (.csv), fill in from one, or make one filled
   copy for each of its rows. Flat Copy makes the version to send.
 - File > New blank document.
-- Pages: rotate, delete, drag to reorder, insert, extract, split, combine; export as images
+- Tools tab:
+  Distance and Area measure the ground on a georeferenced page; on any other, the scale you
+  set (or one printed on the page, or something whose length you know). Metres or feet.
+  Compare lays two versions over each other, red for what went and blue for what came, and
+  lists every change. Replace All changes words in the whole file. Find in Folder looks
+  through every PDF in a folder.
+  Black out: Mark or Mark Words, then Apply. The page becomes a picture with the rest of its
+  words still searchable, so nothing is left under the black. GlyphPDF says if the same words
+  are still elsewhere in the file, and will not save marks that were never applied without asking.
+  Password saves a protected copy (AES-256); Unlock takes the protection off again, for
+  whoever has the password for changing. Night colours, Snapshot, and comments as a table.
+- Comments also include clouds, callouts, paths and outlines.
+- Pages: rotate, delete, drag to reorder, insert, extract, split, combine (pictures too); export as images
   or text. Taking pages out or moving them rewrites the file; a removed page is really gone.
 - Print, including at true size for scaled maps.
 - Unsaved changes are kept aside every few seconds and offered back after a crash.
 Protected PDFs can be read but not changed. Not included: reading or editing text in scans,
-blacking out text, and certificate signatures (a signature here is a picture of one).
+and certificate signatures (a signature here is a picture of one).
 A new blank document cannot be recovered after a crash until it has been saved once.
 
 FEATURE LISTS FOR DIFFERENT WORK
@@ -270,7 +282,8 @@ FILES
 app.py          the program             geo.py        GeoPDF reading + projections
 library.py      the shape library       schema.py     feature lists
 symbols.py      map symbology           export.py     GeoPackage / shapefile / ZIP
-docview.py, docactions.py, docforms.py   the document view and its tools
+docview.py, docactions.py, docforms.py, docmore.py   the document view and its tools
+pagework.py     blacking out, comparing, pictures as pages, passwords
 pagedit.py      changes to what is on a page
 formfields.py   form fields: made, read, written, found on a printed page
 docfile.py      pages, form entries, undo and saving of a document

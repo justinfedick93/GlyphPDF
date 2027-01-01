@@ -20,6 +20,7 @@ from PIL import Image, ImageTk
 import annots
 import docactions
 import docforms
+import docmore
 import formfields
 import pdfdoc
 
@@ -61,7 +62,7 @@ class Tab:
         return os.path.basename(self.d.path)
 
 
-class DocView(docforms.FormTools, docactions.Actions):
+class DocView(docmore.More, docforms.FormTools, docactions.Actions):
     def __init__(self, app, kit, parent):
         self.app, self.k, self.root = app, kit, app.root
         self.tabs, self.tab = [], None
@@ -75,6 +76,7 @@ class DocView(docforms.FormTools, docactions.Actions):
         self.closed = False
         self.start_actions()
         self.start_forms()
+        self.start_more()
         self.build(parent)
         self.root.after(4000, self.keep_recovery)
 
@@ -149,6 +151,7 @@ class DocView(docforms.FormTools, docactions.Actions):
         for kind, icon, label in (('pen', 'create', 'Pen'), ('line', 'line', 'Line'), ('arrow', 'arrow', 'Arrow'), ('rect', 'rect', 'Rectangle'),
                                   ('ellipse', 'ellipse', 'Ellipse')):
             self.buttons[kind] = rbtn(g, icon, label, lambda m=kind: self.set_mode(m))
+        rbtn(g, 'cloud', 'More Shapes', self.shapes_menu)
         g = group(t, 'Add')
         rbtn(g, 'stamp', 'Stamp', self.stamp_menu)
         rbtn(g, 'sign', 'Signature', self.sign_menu)
@@ -194,6 +197,7 @@ class DocView(docforms.FormTools, docactions.Actions):
         rbtn(g, 'picture', 'As Images', self.export_images)
         rbtn(g, 'text', 'As Text', self.export_text)
         self.forms_ribbon(add_tab, group, rbtn)
+        self.more_ribbon(add_tab, group, rbtn)
         self.set_mode('select')
 
     def menu(self):
@@ -216,10 +220,10 @@ class DocView(docforms.FormTools, docactions.Actions):
             ('Print…', 'Ctrl+P', self.print), None, ('Combine files…', '', self.combine),
             ('Show in its folder', '', lambda: self.tab and app.reveal(self.tab.d.path)), ('Document details…', 'Ctrl+D', self.details), None,
             ('Open as a map', '', self.to_map), ('Close tab', 'Ctrl+W', self.close_tab), ('Exit', '', app.close_app))
-        add('Edit', ('Undo', 'Ctrl+Z', self.undo), ('Redo', 'Ctrl+Y', lambda: self.undo(False)), None, ('Copy', 'Ctrl+C', self.copy),
+        add('Edit', ('Undo', 'Ctrl+Z', self.undo), ('Redo', 'Ctrl+Y', lambda: self.undo(False)), None, ('Copy', 'Ctrl+C', self.copy), ('Replace words everywhere…', 'Ctrl+H', self.replace_all),
             ('Select all text', 'Ctrl+A', self.select_all), ('Delete', 'Del', self.delete), None, ('Find…', 'Ctrl+F', self.focus_find))
         add('View', ('Fit page', 'Ctrl+0', lambda: self.set_fit('page')), ('Actual size', 'Ctrl+1', lambda: self.set_zoom(1.0)),
-            ('Fit width', 'Ctrl+2', lambda: self.set_fit('width')), None, ('Side panel', 'F4', self.toggle_side), ('Full screen', 'F11', self.full_screen))
+            ('Fit width', 'Ctrl+2', lambda: self.set_fit('width')), None, ('Side panel', 'F4', self.toggle_side), ('Night colours', '', self.toggle_night), ('Full screen', 'F11', self.full_screen))
         add('Setup', ('Make GlyphPDF the default PDF program…', '', app.make_default), ('Preferences…', '', app.preferences))
         add('Help', ('How to use', 'F1', self.help), ('Licences', '', app.show_licences),
             ('Check for updates', '', lambda: app.check_updates(silent=False)), ('About', '', app.show_about))
@@ -227,7 +231,7 @@ class DocView(docforms.FormTools, docactions.Actions):
 
     def keys(self):
         """{key: action} while documents are showing."""
-        return {'<Control-n>': self.new_document, '<Control-s>': self.save, '<Control-Shift-S>': self.save_as, '<Control-p>': self.print, '<Control-f>': self.focus_find,
+        return {'<Control-n>': self.new_document, '<Control-s>': self.save, '<Control-Shift-S>': self.save_as, '<Control-p>': self.print, '<Control-f>': self.focus_find, '<Control-h>': self.replace_all,
                 '<Control-w>': self.close_tab, '<Control-d>': self.details, '<Control-Tab>': self.next_tab, '<Control-Shift-Tab>': lambda: self.next_tab(-1),
                 '<Control-Key-0>': lambda: self.set_fit('page'), '<Control-Key-1>': lambda: self.set_zoom(1.0),
                 '<Control-Key-2>': lambda: self.set_fit('width'), '<Control-plus>': lambda: self.zoom_step(1), '<Control-equal>': lambda: self.zoom_step(1),
@@ -237,7 +241,7 @@ class DocView(docforms.FormTools, docactions.Actions):
     def plain_keys(self):
         """Keys that belong to a text box when one has the keyboard."""
         return {'<Control-z>': self.undo, '<Control-y>': lambda: self.undo(False), '<Control-c>': self.copy, '<Control-a>': self.select_all,
-                '<Delete>': self.delete, '<Prior>': lambda: self.key_scroll(0, -2), '<Next>': lambda: self.key_scroll(0, 2),
+                '<Delete>': self.delete, '<Return>': self.finish_route, '<Prior>': lambda: self.key_scroll(0, -2), '<Next>': lambda: self.key_scroll(0, 2),
                 '<KeyPress-space>': lambda: self.key_scroll(0, 2), '<Up>': lambda: self.nudge(0, -1) or self.key_scroll(0, -1), '<Down>': lambda: self.nudge(0, 1) or self.key_scroll(0, 1),
                 '<Left>': lambda: self.nudge(-1, 0) or self.key_scroll(-1, 0), '<Right>': lambda: self.nudge(1, 0) or self.key_scroll(1, 0), '<Home>': lambda: self.go_page(0),
                 '<End>': lambda: self.go_page(10 ** 9)}
@@ -393,7 +397,7 @@ class DocView(docforms.FormTools, docactions.Actions):
         seen = self.on_screen()
         for i in seen:
             x, y, w, h = self.layout[i]
-            c.create_rectangle(x - t.x - 1, y - t.y - 1, x - t.x + w + 1, y - t.y + h + 1, fill='white', outline='#b9bfc6', tags='paper')
+            c.create_rectangle(x - t.x - 1, y - t.y - 1, x - t.x + w + 1, y - t.y + h + 1, fill='#101010' if self.night else 'white', outline='#b9bfc6', tags='paper')
             self.paint(i)
         for i in (seen[-1] + 1, seen[0] - 1) if seen else ():           # the neighbours, ready for the next scroll
             if 0 <= i < len(self.layout) and self.layout[i][2] * self.layout[i][3] <= WHOLE and self.wanted(i)[0] not in t.cache:
@@ -431,7 +435,7 @@ class DocView(docforms.FormTools, docactions.Actions):
             if key not in self.ready:
                 while len(self.ready) > 8:
                     self.ready.pop(next(iter(self.ready)))
-                self.ready[key] = ImageTk.PhotoImage(self.dressed(i, found, box, s))
+                self.ready[key] = ImageTk.PhotoImage(self.for_screen(self.dressed(i, found, box, s)))
             self.put(i, self.ready[key], box[0] * s, box[1] * s)
             return
         self.jobs.append(i)
@@ -440,7 +444,7 @@ class DocView(docforms.FormTools, docactions.Actions):
             a, img = old[3], t.cache[old]
             size = max(1, round((a[2] - a[0]) * s)), max(1, round((a[3] - a[1]) * s))
             if size[0] * size[1] < 9e6:
-                self.put(i, ImageTk.PhotoImage(img.resize(size, Image.Resampling.BILINEAR)), a[0] * s, a[1] * s)
+                self.put(i, ImageTk.PhotoImage(self.for_screen(img.resize(size, Image.Resampling.BILINEAR))), a[0] * s, a[1] * s)
 
     def put(self, i, photo, dx, dy):
         self.canvas.delete('p%d' % i)
@@ -682,6 +686,7 @@ class DocView(docforms.FormTools, docactions.Actions):
     # ------------------------------------------------------------ tools
     def set_mode(self, mode):
         self.stop_editor()
+        self.route = self.at_mouse = None
         if mode != self.mode:
             self.radio_name = self.over = None
             if self.tab:
@@ -804,7 +809,7 @@ class DocView(docforms.FormTools, docactions.Actions):
         """Screen spots to drag for reshaping: the corner of a box, the ends of a line."""
         if 'box' in m:
             return [self.to_screen(i, m['box'][2], m['box'][3])]
-        if m.get('kind') in ('line', 'arrow') and 'pts' in m:
+        if m.get('kind') in ('line', 'arrow', 'polyline', 'polygon') and 'pts' in m:
             return [self.to_screen(i, *p) for p in m['pts']]
         return []
 
@@ -857,6 +862,8 @@ class DocView(docforms.FormTools, docactions.Actions):
     def escape(self):
         if self.editor:
             self.stop_editor(keep=False)
+        elif self.drop_route():
+            pass
         elif self.root.attributes('-fullscreen'):
             self.full_screen()
         elif self.pending or self.draft or self.mode != 'select':
@@ -990,6 +997,7 @@ class DocView(docforms.FormTools, docactions.Actions):
             d['last'] = (x, y)
         elif 'pts' in m:
             m['pts'][d['n']] = [x, y]
+            self.remeasure(m, i)
         else:
             b = m['box']
             nx, ny = max(b[0] + 8, x), max(b[1] + 8, y)
@@ -1013,7 +1021,7 @@ class DocView(docforms.FormTools, docactions.Actions):
         if d['kind'] == 'pen':
             if len(flat) > 2:
                 c.create_line(*flat, fill=self.ink, capstyle='round', joinstyle='round', **look)
-        elif d['kind'] in ('line', 'arrow'):
+        elif d['kind'] in ('line', 'arrow', 'callout'):
             c.create_line(*flat, fill=self.ink, arrow='last' if d['kind'] == 'arrow' else 'none', **look)
         elif d['kind'] in ('ellipse', 'rect'):
             (c.create_oval if d['kind'] == 'ellipse' else c.create_rectangle)(*flat, outline=self.ink, **look)
@@ -1075,6 +1083,10 @@ class DocView(docforms.FormTools, docactions.Actions):
 
     def on_double(self, e):
         t = self.tab
+        if self.route:
+            self.on_press(e)
+            self.finish_route()
+            return
         if t and self.mode == 'fields' and not self.pending:
             self.on_press(e)
             self.press = self.draft = None

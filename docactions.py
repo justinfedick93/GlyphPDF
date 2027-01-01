@@ -23,6 +23,7 @@ import printing
 THUMB = 132
 PICTURES = [('Pictures', '*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff')]
 PDFS = [('PDF files', '*.pdf')]
+MIXED = [('PDF files and pictures', '*.pdf *.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff')]
 STAMPS = (('APPROVED', '#2f9e44'), ('REVIEWED', '#1971c2'), ('DRAFT', '#868e96'), ('FINAL', '#2f9e44'), ('FOR REVIEW', '#f08c00'),
           ('REVISED', '#7048e8'), ('CONFIDENTIAL', '#e03131'), ('VOID', '#e03131'))
 
@@ -937,7 +938,7 @@ class Actions:
             self.app.reveal(paths[0])
 
     def combine(self):
-        paths = filedialog.askopenfilenames(parent=self.root, initialdir=self.app.start_dir(), title='Files to combine', filetypes=PDFS)
+        paths = filedialog.askopenfilenames(parent=self.root, initialdir=self.app.start_dir(), title='Files to combine', filetypes=MIXED)
         paths = paths and self.k.CombineDialog(self.root, self, list(paths)).run()
         target = paths and self.ask_save('Combined.pdf', folder=os.path.dirname(paths[0]))
         if target and self.attempt(lambda: docfile.combine(paths, target)):
@@ -997,6 +998,8 @@ class Actions:
             return False
         if path is None and t.d.untitled:
             return self.save_as()
+        if not self.settle_blackouts():
+            return False
         if path is None and t.d.changed_outside() and not messagebox.askyesno(
                 self.k.APP, '%s has been changed by another program since you opened it. Saving replaces that version with yours.\n\nSave anyway?' % t.name,
                 parent=self.root):
@@ -1005,14 +1008,23 @@ class Actions:
                 self.k.APP, '%s carries a digital signature. Your changes will show up as made after signing.\n\nSave?' % t.name, parent=self.root):
             return False
         old = self.recovery_path(t)             # named after the file it was opened from
+        emptied, old_file = t.d.emptied, t.d.path
         if not self.attempt(lambda: t.d.save(path)):
             return False
         self.drop_recovery(old)
+        if emptied:                             # the document starts afresh from what was saved
+            t.cache.clear()
+            t.thumbs.clear()
+            self.item_cache, self.frames, t.toc, self.toc_for = {}, {}, None, None
+            t.selected = t.text = t.item = t.field = None
+            self.changed(pages=True)
+            self.show_pane(self.pane)
         t.kept = None
         self.remember(t.d.path)
         self.draw_strip()
         self.app.update_title()
-        self.status('Saved %s.' % t.name)
+        self.status('Saved %s.%s' % (t.name, ' The version before blacking out is still in %s.' % os.path.basename(old_file)
+                                    if emptied and path and os.path.exists(old_file) and not same_file(old_file, t.d.path) else ''))
         return True
 
     def save_as(self):
@@ -1090,9 +1102,11 @@ class Actions:
             'Edit Fields moves, resizes and renames them.\n\n'
             'EDITING A PAGE\nEdit Content picks up the text, pictures and shapes already on the page. Click text twice to retype it, drag to move, Del to delete. Text is '
             'edited a line at a time and does not flow to the next line.\n\n'
+            'TOOLS\nDistance and Area measure the ground on a georeferenced page, and use the scale you set on any other. Compare shows what changed between two '
+            'versions: red went, blue came. Mark what has to be blacked out, then Apply: the page becomes a picture, so there is nothing left under the black.\n\n'
             'PAGES\nDrag thumbnails to reorder them. Ctrl or Shift picks several. The Pages tab rotates, deletes, inserts, extracts, splits and combines.\n\n'
             'MAPS\nA georeferenced PDF opens in the map view. Document and Map at the top right switch between the two.\n\n'
-            'NOT INCLUDED\nReading or editing text in scans, blacking out text, and certificate signatures. '
+            'NOT INCLUDED\nReading or editing text in scans, and certificate signatures. '
             'A signature placed here is a picture of one.'), parent=self.root)
 
 
@@ -1274,7 +1288,7 @@ def make_dialogs(k):
                 self.fill(a + way)
 
         def add(self):
-            self.paths += filedialog.askopenfilenames(parent=self, filetypes=PDFS)
+            self.paths += filedialog.askopenfilenames(parent=self, filetypes=MIXED)
             self.fill(len(self.paths) - 1)
 
         def drop(self):

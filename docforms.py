@@ -910,7 +910,7 @@ class FormTools:
     def flat_copy(self):
         """A copy to send: entries and comments are part of the page, so nobody changes them by accident."""
         self.stop_editor()
-        if not self.may_change():
+        if not self.may_change() or not self.settle_blackouts():
             return
         gaps = self.missing()
         if gaps and not messagebox.askyesno(self.k.APP, 'Required, but still empty:\n\n%s\n\nMake the copy anyway?' % '\n'.join(gaps[:12]), parent=self.root):

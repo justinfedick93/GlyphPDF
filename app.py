@@ -22,6 +22,7 @@ from PIL import Image, ImageTk
 import checks
 import docactions
 import docforms
+import docmore
 import docview
 import export
 import geo
@@ -41,7 +42,7 @@ import tour
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.14.0'
+VERSION = '1.15.0'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -2237,6 +2238,7 @@ class Glyph:
                                     ACCENT=ACCENT, BTN_ON=BTN_ON, semi=semi, make_button=make_button, Dialog=Dialog)
         kit.__dict__.update(docactions.make_dialogs(kit))
         kit.__dict__.update(docforms.make_dialogs(kit))
+        kit.__dict__.update(docmore.make_dialogs(kit))
         self.kit = kit
         self.docs = docview.DocView(self, kit, root)
         building[0] = 'doc'

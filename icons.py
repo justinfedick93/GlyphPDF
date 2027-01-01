@@ -456,7 +456,60 @@ def _eye(p):
     p.d.ellipse([v * SS for v in (36, 36, 64, 64)], fill=BLUE)
 
 
+def _ruler(p):
+    p.rect(6, 34, 94, 66, fill=(255, 255, 255, 255), outline=BLUE, w=6)
+    for n, x in enumerate(range(20, 90, 12)):
+        p.line([(x, 38), (x, 54 if n % 2 else 48)], (70, 78, 86, 255), 4)
+
+
+def _area(p):
+    p.line([(18, 30), (62, 14), (88, 56), (50, 88), (14, 70), (18, 30)], BLUE, 7)
+    p.line([(40, 50), (62, 50)], (224, 122, 0, 255), 7)
+
+
+def _scale(p):
+    p.line([(10, 62), (90, 62)], BLUE, 8)
+    for x in (10, 50, 90):
+        p.line([(x, 46), (x, 76)], BLUE, 7)
+
+
+def _compare(p):
+    p.rect(8, 12, 56, 76, fill=(255, 255, 255, 255), outline=(224, 49, 49, 255), w=6)
+    p.rect(42, 26, 92, 90, fill=(255, 255, 255, 255), outline=BLUE, w=6)
+
+
+def _folder(p):
+    p.line([(10, 78), (10, 22), (38, 22), (46, 34), (82, 34), (82, 50)], (224, 156, 20, 255), 7)
+    p.line([(10, 78), (46, 78)], (224, 156, 20, 255), 7)
+    p.d.ellipse([v * SS for v in (48, 46, 78, 76)], outline=BLUE, width=7 * SS)
+    p.line([(74, 72), (92, 90)], BLUE, 9)
+
+
+def _redact(p):
+    _paper(p)
+    p.line([(30, 28), (70, 28)], (138, 146, 155, 255), 6)
+    p.rect(28, 40, 72, 58, fill=(20, 20, 20, 255), outline=(20, 20, 20, 255), w=1)
+    p.line([(30, 72), (60, 72)], (138, 146, 155, 255), 6)
+
+
+def _lock(p, closed):
+    p.line([(32, 50), (32, 30), (40, 18), (60, 18), (68, 30), (68, 50 if closed else 34)], (70, 78, 86, 255), 8)
+    p.rect(20, 48, 80, 90, fill=BLUE, outline=BLUE, w=2)
+
+
+def _moon(p):
+    p.d.ellipse([v * SS for v in (16, 14, 84, 82)], fill=BLUE)
+    p.d.ellipse([v * SS for v in (38, 4, 98, 64)], fill=(0, 0, 0, 0))
+
+
+def _cloud(p):
+    import annots
+    p.line([(x, y) for x, y in annots.cloud((18, 28, 82, 72))] + [annots.cloud((18, 28, 82, 72))[0]], BLUE, 6)
+
+
 DRAW = {
+    'ruler': _ruler, 'area': _area, 'scale': _scale, 'compare': _compare, 'folder': _folder, 'redact': _redact, 'lock': lambda p: _lock(p, True),
+    'unlock': lambda p: _lock(p, False), 'moon': _moon, 'cloud': _cloud,
     'editpage': _editpage, 'field': lambda p: _field(p, 'text'), 'choice': lambda p: _field(p, 'choice'), 'radio': lambda p: _field(p, 'radio'),
     'findfields': lambda p: _field(p, 'find'), 'next': lambda p: _field(p, 'next'), 'date': _date, 'header': lambda p: _band(p, 'header'),
     'watermark': lambda p: _band(p, 'watermark'), 'flat': lambda p: _band(p, 'flat'), 'bigger': lambda p: _grow(p, True), 'smaller': lambda p: _grow(p, False),

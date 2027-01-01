@@ -2,6 +2,7 @@
 
 Everything here works in longitude/latitude, which is what the library stores.
 """
+import html
 import io
 import os
 import re
@@ -27,14 +28,106 @@ def _coords(text):
         parts = chunk.split(',')
         if len(parts) >= 2:
             try:
-                out.append([float(parts[0]), float(parts[1])])
+                lon, lat = float(parts[0]), float(parts[1])
             except ValueError:
-                pass
+                continue
+            if abs(lon) <= 180 and abs(lat) <= 90:
+                out.append([lon, lat])
     return out
 
 
-def read_kml(path):
-    """Shapes from a .kml or .kmz: list of {geometry, pts (lon/lat), name, folder, attrs}."""
+def _child(node, tag):
+    return next((c for c in node if _strip(c.tag) == tag), None)
+
+
+def _child_text(node, tag):
+    c = _child(node, tag)
+    return ((c.text or '') if c is not None else '').strip()
+
+
+def _web_color(text):
+    """KML aabbggrr as (#rrggbb, alpha), or (None, 0)."""
+    t = (text or '').strip().lstrip('#').lower()
+    if not re.fullmatch(r'[0-9a-f]{8}', t):
+        return None, 0
+    return '#' + t[6:8] + t[4:6] + t[2:4], int(t[:2], 16)
+
+
+ICON_COLORS = {'ylw': '#ffe600', 'blue': '#2f6fed', 'grn': '#2fb344', 'ltblu': '#6ec6ff', 'pink': '#ff6fb5',
+               'purple': '#8e44ad', 'red': '#e03131', 'wht': '#ffffff', 'orange': '#ff8a1f'}
+
+
+def _style(node):
+    """The parts of a KML <Style> that GlyphPDF can show."""
+    out = {}
+    for c in node:
+        tag = _strip(c.tag)
+        color, alpha = _web_color(_child_text(c, 'color'))
+        if tag == 'LineStyle':
+            if color:
+                out['line'] = color
+            try:
+                out['width'] = float(_child_text(c, 'width') or 1)
+            except ValueError:
+                pass
+        elif tag == 'PolyStyle':
+            out['filled'] = _child_text(c, 'fill') != '0' and (color is None or alpha > 0)
+            out['poly'] = color or '#ffffff'
+            out['outlined'] = _child_text(c, 'outline') != '0'
+        elif tag == 'IconStyle':
+            icon = next((h.text or '' for h in c.iter() if _strip(h.tag) == 'href'), '').strip()
+            out['icon'] = os.path.splitext(icon.replace('\\', '/').split('/')[-1])[0]
+            tint = re.match(r'(ylw|blue|grn|ltblu|pink|purple|red|wht|orange)\b', out['icon'])
+            if color and not (color == '#ffffff' and tint):
+                out['point'] = color
+            elif tint:
+                out['point'] = ICON_COLORS[tint.group(1)]
+    return out
+
+
+def _styles(root):
+    """Shared styles by id, with style maps resolved to their normal look."""
+    styles, maps = {}, {}
+    for node in root.iter():
+        tag, sid = _strip(node.tag), node.get('id')
+        if not sid:
+            continue
+        if tag == 'Style':
+            styles[sid] = _style(node)
+        elif tag == 'StyleMap':
+            for pair in node:
+                if _strip(pair.tag) == 'Pair' and _child_text(pair, 'key') == 'normal':
+                    inline = _child(pair, 'Style')
+                    maps[sid] = _style(inline) if inline is not None else _child_text(pair, 'styleUrl').split('#')[-1]
+    for sid, to in maps.items():
+        styles[sid] = to if isinstance(to, dict) else styles.get(to, {})
+    return styles
+
+
+def _plain(markup):
+    text = re.sub(r'<[^>]+>', ' ', markup or '')
+    return re.sub(r'\s+', ' ', html.unescape(text)).strip()
+
+
+def _description(text):
+    """Attributes out of a description: GIS programs write them there as a two-column table."""
+    text = text or ''
+    out = {}
+    if '<td' in text.lower():
+        for line in re.findall(r'<tr[^>]*>(.*?)</tr\s*>', text, re.S | re.I):
+            if '<table' in line.lower():
+                line = line[line.lower().rindex('<table'):]
+            cells = [_plain(c) for c in re.findall(r'<td[^>]*>(.*?)</td\s*>', line, re.S | re.I)]
+            if len(cells) == 2 and cells[0] and len(cells[0]) <= 64:
+                out[cells[0]] = '' if cells[1].lower() in ('<null>', 'null') else cells[1]
+    elif _plain(text):
+        out['Description'] = _plain(text)[:254]
+    return out
+
+
+def read_kml(path, notes=None):
+    """Shapes from a .kml or .kmz: list of {geometry, pts (lon/lat), name, folder, attrs, color, width, fill, icon}."""
+    notes = [] if notes is None else notes
     if path.lower().endswith('.kmz'):
         with zipfile.ZipFile(path) as zf:
             names = [n for n in zf.namelist() if n.lower().endswith('.kml')]
@@ -48,46 +141,79 @@ def read_kml(path):
     try:
         root = ET.fromstring(data)
     except ET.ParseError as exc:
-        raise ValueError('The KML could not be read (%s).' % exc)
-    shapes = []
+        fixed = re.sub(rb'<kml\b', b'<kml xmlns:gx="http://www.google.com/kml/ext/2.2" '
+                                   b'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"', data, count=1)
+        try:                                # some programs forget to declare the prefixes they use
+            root = ET.fromstring(fixed)
+        except ET.ParseError:
+            raise ValueError('The KML could not be read (%s).' % exc)
+    styles = _styles(root)
+    shapes, count = [], {'holes': 0, 'links': 0, 'overlays': 0}
+
+    def coords(node):
+        return _coords(_child_text(node, 'coordinates'))
+
+    def placemark(mark, folder):
+        look = dict(styles.get(_child_text(mark, 'styleUrl').split('#')[-1], {}))
+        inline = _child(mark, 'Style')
+        if inline is not None:
+            look.update(_style(inline))
+        attrs = {}
+        for d in mark.iter():
+            tag = _strip(d.tag)
+            if tag in ('Data', 'SimpleData') and d.get('name'):
+                val = d.text if tag == 'SimpleData' else _child_text(d, 'value')
+                attrs[d.get('name')] = (val or '').strip()
+        if not attrs:
+            attrs = _description(_child_text(mark, 'description'))
+        base = {'name': _plain(_child_text(mark, 'name')), 'folder': folder, 'attrs': attrs, 'icon': ''}
+        for g in mark.iter():
+            kind = _strip(g.tag)
+            if kind == 'Point':
+                pts = coords(g)
+                if pts:
+                    shapes.append(dict(base, geometry='point', pts=pts[:1], color=look.get('point'), icon=look.get('icon') or ''))
+            elif kind == 'LineString':
+                pts = coords(g)
+                if len(pts) >= 2:
+                    shapes.append(dict(base, geometry='line', pts=pts, color=look.get('line'), width=look.get('width')))
+            elif kind == 'Track':
+                pts = []
+                for c in g:
+                    if _strip(c.tag) == 'coord':
+                        pts += _coords(','.join((c.text or '').split()))
+                if len(pts) >= 2:
+                    shapes.append(dict(base, geometry='line', pts=pts, color=look.get('line'), width=look.get('width')))
+            elif kind == 'Polygon':
+                outer = _child(g, 'outerBoundaryIs')
+                ring = next((r for r in outer.iter() if _strip(r.tag) == 'LinearRing'), None) if outer is not None else None
+                pts = coords(ring) if ring is not None else []
+                if len(pts) >= 4 and pts[0] == pts[-1]:
+                    pts = pts[:-1]
+                count['holes'] += sum(1 for c in g if _strip(c.tag) == 'innerBoundaryIs')
+                if len(pts) >= 3:
+                    fill = look.get('poly') if look.get('filled') else None
+                    line = look.get('line') if look.get('outlined', True) else None
+                    shapes.append(dict(base, geometry='polygon', pts=pts, color=line or look.get('poly'), width=look.get('width'), fill=fill))
 
     def walk(node, folder):
         for child in node:
             tag = _strip(child.tag)
             if tag in ('Document', 'Folder'):
-                name = next((c.text for c in child if _strip(c.tag) == 'name' and c.text), folder)
-                walk(child, name if tag == 'Folder' else folder)
+                walk(child, (_child_text(child, 'name') or folder) if tag == 'Folder' else folder)
             elif tag == 'Placemark':
-                name = next((c.text for c in child if _strip(c.tag) == 'name' and c.text), '') or ''
-                attrs = {}
-                for d in child.iter():
-                    if _strip(d.tag) in ('Data', 'SimpleData') and d.get('name'):
-                        val = d.text if _strip(d.tag) == 'SimpleData' else next(
-                            (v.text for v in d if _strip(v.tag) == 'value'), '')
-                        attrs[d.get('name')] = (val or '').strip()
-                for g in child.iter():
-                    gt = _strip(g.tag)
-                    if gt == 'Point':
-                        pts = _coords(next((c.text for c in g if _strip(c.tag) == 'coordinates'), ''))
-                        if pts:
-                            shapes.append({'geometry': 'point', 'pts': pts[:1], 'name': name.strip(),
-                                           'folder': folder, 'attrs': attrs})
-                    elif gt == 'LineString':
-                        pts = _coords(next((c.text for c in g if _strip(c.tag) == 'coordinates'), ''))
-                        if len(pts) >= 2:
-                            shapes.append({'geometry': 'line', 'pts': pts, 'name': name.strip(),
-                                           'folder': folder, 'attrs': attrs})
-                    elif gt == 'Polygon':
-                        outer = next((o for o in g if _strip(o.tag) == 'outerBoundaryIs'), None)
-                        text = next((c.text for c in outer.iter() if _strip(c.tag) == 'coordinates'), '') \
-                            if outer is not None else ''
-                        pts = _coords(text)
-                        if len(pts) >= 4 and pts[0] == pts[-1]:
-                            pts = pts[:-1]
-                        if len(pts) >= 3:
-                            shapes.append({'geometry': 'polygon', 'pts': pts, 'name': name.strip(),
-                                           'folder': folder, 'attrs': attrs})
-    walk(root if _strip(root.tag) != 'kml' else root, '')
+                placemark(child, folder)
+            elif tag == 'NetworkLink':
+                count['links'] += 1
+            elif tag == 'GroundOverlay':
+                count['overlays'] += 1
+    walk(root, '')
+    if count['holes']:
+        notes.append('%d polygon hole(s) were dropped; the library stores simple outlines.' % count['holes'])
+    if count['links']:
+        notes.append('%d link(s) to other KML files were not followed.' % count['links'])
+    if count['overlays']:
+        notes.append('%d picture overlay(s) were left out.' % count['overlays'])
     return shapes
 
 
@@ -143,7 +269,7 @@ def write_kmz(path, title, layers, features, label_for):
                     '%.8f,%.8f,0' % (p[0], p[1]) for p in ring)
             name = label_for(f, lyr) or lyr['name']
             data = dict(f.get('values') or {})
-            data.update({k: v for k, v in (f.get('attrs') or {}).items() if v != ''})
+            data.update({k: v for k, v in (f.get('attrs') or {}).items() if v != '' or k == 'MAP_LABEL'})
             ext = ''.join('<Data name="%s"><value>%s</value></Data>' % (escape(str(k)), escape(str(v)))
                           for k, v in data.items())
             out.append('<Placemark><name>%s</name><styleUrl>#s%s</styleUrl><ExtendedData>'
@@ -298,6 +424,8 @@ def match_layer(shape, schema):
         for lyr in schema['layers']:
             if lyr['geometry'] in by_name and _norm(lyr['name']) == key:
                 out_attrs = {f['name']: str(get(f['name'])) for f in lyr['fields'] if get(f['name']) not in (None, '')}
+                if get('MAP_LABEL') is not None:
+                    out_attrs['MAP_LABEL'] = str(get('MAP_LABEL'))
                 values = {}
                 for p in schema.get('project_fields') or []:
                     v = get(p['name']) or (get('block') if p.get('block') else None)

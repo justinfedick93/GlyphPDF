@@ -1,4 +1,5 @@
 """GlyphPDF — PDF viewer and logging plan markup tool with a shared shape library."""
+import collections
 import copy
 import csv
 import datetime
@@ -20,6 +21,7 @@ import checks
 import export
 import geo
 import icons
+import importer
 import interchange
 import library
 import listbuild
@@ -32,7 +34,7 @@ import tour
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.11.0'
+VERSION = '1.12.0'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -1236,6 +1238,259 @@ class ExportDialog(Dialog):
         self.destroy()
 
 
+class ImportDialog(Dialog):
+    """Say what the shapes in a file are, a whole row at a time. Returns {plan, block}."""
+    AS_FILE, LEAVE_OUT, MATCHED = 'New type, as it looks in the file', "Don't import", 'As matched by the file'
+
+    def __init__(self, parent, app, shapes, source):
+        super().__init__(parent, 'Import ' + os.path.basename(source))
+        self.app, self.shapes, self.schema = app, shapes, app.schema
+        self.rules = app.settings.get('import_rules') or {}
+        self.matches = [interchange.match_layer(s, self.schema) for s in shapes]
+        self.rows, self.images, self.keep, self.loading = [], {}, {}, False
+        self.usable = importer.fields(shapes)
+        b = self.body
+        self.label(b, '%d shape%s. Pick what each row is; select several rows to set them together.' % (
+            len(shapes), '' if len(shapes) == 1 else 's'), fg=TEXT, font=semi(11)).grid(row=0, column=0, columnspan=2, sticky='w')
+        top = tk.Frame(b, bg=BG)
+        top.grid(row=1, column=0, columnspan=2, sticky='we', pady=(8, 8))
+        self.ways = dict(importer.ways(shapes))
+        by = importer.best_way(shapes, self.schema, self.rules)
+        self.by = tk.StringVar(value=next(t for t, v in self.ways.items() if v == by))
+        self.label(top, 'One row per').pack(side='left', padx=(0, 8))
+        box = ttk.Combobox(top, textvariable=self.by, values=list(self.ways), state='readonly', width=24, font=(FONT, 10))
+        box.pack(side='left')
+        box.bind('<<ComboboxSelected>>', lambda e: self.fill())
+        self.label(top, 'Block name').pack(side='left', padx=(24, 8))
+        field = next((f for f in self.usable if importer.norm(f) in ('block', 'blockname', 'blockid', 'planlabel', 'cutblock')), None)
+        self.block = tk.StringVar(value='[%s]' % field if field else app.block or importer.BLANK)
+        ttk.Combobox(top, textvariable=self.block, values=self.sources(), width=22, font=(FONT, 10)).pack(side='left')
+
+        hold = tk.Frame(b, bg=BG)
+        hold.grid(row=2, column=0, sticky='nswe')
+        self.tree = ttk.Treeview(hold, columns=('n', 'to', 'label'), height=17, selectmode='extended', style='Contents.Treeview')
+        for key, text, width, anchor in (('#0', 'In the file', 250, 'w'), ('n', 'Shapes', 60, 'e'),
+                                         ('to', 'Becomes', 220, 'w'), ('label', 'Map label', 120, 'w')):
+            self.tree.heading(key, text=text, anchor=anchor)
+            self.tree.column(key, width=width, anchor=anchor)
+        bar = ttk.Scrollbar(hold, orient='vertical', command=self.tree.yview)
+        self.tree.config(yscrollcommand=bar.set)
+        self.tree.pack(side='left', fill='both', expand=True)
+        bar.pack(side='left', fill='y')
+        self.tree.bind('<<TreeviewSelect>>', lambda e: self.show())
+        self.tree.bind('<Control-a>', lambda e: (self.tree.selection_set(self.tree.get_children()), 'break')[1])
+        self.side = tk.Frame(b, bg=BG, width=300)
+        self.side.grid(row=2, column=1, sticky='ns', padx=(18, 0))
+        self.side.pack_propagate(False)
+        self.remember = tk.BooleanVar(value=True)
+        tk.Checkbutton(b, text='Remember these choices for the next file', variable=self.remember, bg=BG, fg='#3b424a',
+                       selectcolor='#ffffff', activebackground=BG, font=(FONT, 10)).grid(row=3, column=0, sticky='w', pady=(10, 0))
+        self.ok_cancel('Import')
+        self.fill()
+
+    def sources(self, *first):
+        return list(first or (importer.BLANK,)) + [importer.NAME, importer.FOLDER] + ['[%s]' % f for f in self.usable]
+
+    def fill(self):
+        self.rows = [[r, importer.start(r, self.shapes, self.schema, self.rules, self.matches)]
+                     for r in importer.rows(self.shapes, self.ways[self.by.get()])]
+        self.tree.delete(*self.tree.get_children())
+        for i, (row, _) in enumerate(self.rows):
+            self.tree.insert('', 'end', iid=str(i), text='  ' + row['label'], image=self.picture(importer.new_type(row, self.shapes)))
+            self.refresh(i)
+        first = next((i for i, (_, s) in enumerate(self.rows) if s['to'] == importer.NEW), 0)
+        self.tree.selection_set(str(first))
+        self.tree.see(str(first))
+
+    def picture(self, lyr, w=30, h=20):
+        key = json.dumps([w, lyr['geometry'], lyr['color'], lyr['width'], lyr.get('style')], sort_keys=True)
+        if key not in self.images:
+            self.images[key] = ImageTk.PhotoImage(symbols.swatch(lyr, w, h, bg='#ffffff'))
+        return self.images[key]
+
+    def type_name(self, to):
+        return {importer.NEW: self.AS_FILE, importer.SKIP: self.LEAVE_OUT, importer.AUTO: self.MATCHED}.get(to) or \
+            next((l['name'] for l in self.schema['layers'] if l['id'] == to), '')
+
+    def refresh(self, i):
+        row, s = self.rows[i]
+        to = self.type_name(s['to'])
+        if s['to'] == importer.AUTO:
+            names = list(dict.fromkeys(self.matches[k][0]['name'] for k in row['items']))
+            to = names[0] if len(names) == 1 else '%d types, as matched' % len(names)
+        elif s['to'] == importer.NEW:
+            to = 'New type, same look'
+        label = '' if s['to'] == importer.SKIP or s['label'] == importer.NONE else s['label']
+        self.tree.item(str(i), values=(len(row['items']), to, label))
+
+    def picked(self):
+        return [int(i) for i in self.tree.selection()]
+
+    def show(self):
+        """The right-hand side: everything that can be set for the selected rows."""
+        for w in self.side.winfo_children():
+            w.destroy()
+        chosen = self.picked()
+        if not chosen:
+            return
+        row, s = self.rows[chosen[0]]
+        chosen = [i for i in chosen if self.rows[i][0]['geometry'] == row['geometry']]
+        b = self.side
+        self.label(b, row['label'] if len(chosen) == 1 else '%d rows (%ss)' % (len(chosen), row['geometry']), fg=TEXT,
+                   font=semi(11), wraplength=290, justify='left').pack(anchor='w')
+        kinds = importer.allowed(row['geometry'], [self.shapes[k] for i in chosen for k in self.rows[i][0]['items']])
+        names = {}
+        for kind in kinds:
+            for l in self.schema['layers']:
+                if l['geometry'] == kind:
+                    names[l['name'] if kind == row['geometry'] or kind == 'slope' else '%s  (as %s)' % (l['name'], 'an area' if kind == 'polygon' else 'an outline')] = l['id']
+        extra = {self.AS_FILE: importer.NEW, self.LEAVE_OUT: importer.SKIP}
+        if all(self.matches[k][0] for i in chosen for k in self.rows[i][0]['items']):
+            extra[self.MATCHED] = importer.AUTO
+        names = {**extra, **names}
+
+        def choice(title, current, values, done, readonly=False):
+            self.label(b, title).pack(anchor='w', pady=(10, 2))
+            var = tk.StringVar(value=current)
+            w = ttk.Combobox(b, textvariable=var, values=values, state='readonly' if readonly else 'normal', font=(FONT, 10), height=18)
+            w.pack(fill='x')
+
+            def commit(e=None):
+                if var.get().strip() != current or e is None:
+                    done(var.get().strip())
+            w.bind('<<ComboboxSelected>>', commit)
+            if not readonly:
+                w.bind('<KeyRelease>', commit)
+            return w
+
+        def become(name):
+            for i in chosen:
+                self.rows[i][1] = importer.choose(self.rows[i][0], names[name], self.shapes, self.schema)
+                self.refresh(i)
+            self.show()
+        choice('Becomes', next((n for n, v in names.items() if v == s['to']), self.AS_FILE), list(names), become, True)
+        lyr = next((l for l in self.schema['layers'] if l['id'] == s['to']), None)
+        look = lyr or (importer.new_type(row, self.shapes) if s['to'] == importer.NEW else None)
+        if look:
+            tk.Label(b, image=self.picture(look, 120, 44), bg=BG).pack(anchor='w', pady=(8, 0))
+        if s['to'] == importer.SKIP:
+            return
+
+        def setter(part, key=None):
+            def done(text):
+                text = text or importer.BLANK
+                for i in chosen:
+                    target = self.rows[i][1]
+                    if key is None:
+                        target[part] = text
+                    elif target['to'] == s['to']:
+                        target[part][key] = text
+                    self.refresh(i)
+            return done
+        kind = lyr['geometry'] if lyr else row['geometry']
+        firsts = (importer.USUAL, importer.NONE) if kind in ('point', 'slope') or s['to'] == importer.AUTO else (importer.NONE,)
+        choice('Map label', s['label'], self.sources(*firsts), setter('label'))
+        if kind == 'slope' and row['geometry'] == 'point':
+            choice('Direction (0 = north, 90 = east)', s['angle'], self.sources(), setter('angle'))
+        for fld in lyr['fields'] if lyr else []:
+            choice(fld.get('label') or fld['name'], s['fields'].get(fld['name'], importer.BLANK),
+                   self.sources() + list(fld['choices']), setter('fields', fld['name']))
+        self.label(b, 'Name, Folder and [fields] come from the file.\nAnything else you type goes on every shape.', fg=MUTED,
+                   font=(FONT, 9), justify='left').pack(anchor='w', pady=(12, 0))
+
+    def ok(self):
+        if all(s['to'] == importer.SKIP for _, s in self.rows):
+            messagebox.showinfo(APP, "Every row is set to Don't import.", parent=self)
+            return
+        bad = [r['label'] for r, s in self.rows if s['angle'] == importer.BLANK and r['geometry'] == 'point'
+               and any(l['id'] == s['to'] and l['geometry'] == 'slope' for l in self.schema['layers'])]
+        if bad:
+            messagebox.showinfo(APP, 'Slope points need a direction. Choose the field that holds it for:\n\n' + '\n'.join(bad[:8]), parent=self)
+            return
+        if self.remember.get():
+            for row, s in self.rows:
+                if row['label'] != '(none)' and s['to'] != importer.AUTO and importer.norm(row['label']):
+                    self.rules.pop(importer.rule_key(row), None)
+                    self.rules[importer.rule_key(row)] = importer.rule(row, s, self.schema)
+            self.app.settings['import_rules'] = dict(list(self.rules.items())[-500:])
+        self.result = {'plan': [tuple(r) for r in self.rows], 'block': self.block.get().strip()}
+        self.destroy()
+
+
+class ChangeDialog(Dialog):
+    """Change the type, label, details or block of many markups at once."""
+    SAME = '(no change)'
+
+    def __init__(self, parent, app, feats):
+        super().__init__(parent, 'Change %d markup%s' % (len(feats), '' if len(feats) == 1 else 's'))
+        self.app, self.feats = app, feats
+        self.layers = {l['id']: l for l in app.schema['layers']}
+        self.geoms = {self.layers[f['layer']]['geometry'] for f in feats}
+        self.same_kind = [l for l in app.schema['layers'] if l['geometry'] in self.geoms] if len(self.geoms) == 1 else []
+        self.to = tk.StringVar(value=self.SAME)
+        self.text = tk.StringVar(value=self.SAME)
+        self.blockv = tk.StringVar(value=self.SAME)
+        self.vars = {}
+        b = self.body
+        b.columnconfigure(1, weight=1)
+        types = collections.Counter(self.layers[f['layer']]['name'] for f in feats)
+        self.label(b, ',  '.join('%s (%d)' % t for t in types.most_common(5)) + (' …' if len(types) > 5 else ''), fg=MUTED,
+                   font=(FONT, 9), wraplength=420, justify='left').grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 10))
+        self.label(b, 'Feature type').grid(row=1, column=0, sticky='w', pady=4, padx=(0, 14))
+        box = ttk.Combobox(b, textvariable=self.to, values=[self.SAME] + [l['name'] for l in self.same_kind], width=34, height=18,
+                           state='readonly' if self.same_kind else 'disabled', font=(FONT, 10))
+        box.grid(row=1, column=1, sticky='we')
+        box.bind('<<ComboboxSelected>>', lambda e: self.fill())
+        if not self.same_kind:
+            self.label(b, 'Points, lines and areas are mixed here. Select one kind to change its type.', fg=MUTED,
+                       font=(FONT, 9)).grid(row=2, column=1, sticky='w')
+        self.label(b, 'Map label').grid(row=3, column=0, sticky='w', pady=4, padx=(0, 14))
+        ttk.Combobox(b, textvariable=self.text, values=(self.SAME, importer.USUAL, importer.NONE, 'Feature type', 'Block name'),
+                     font=(FONT, 10)).grid(row=3, column=1, sticky='we')
+        self.label(b, 'Block name').grid(row=4, column=0, sticky='w', pady=4, padx=(0, 14))
+        ttk.Combobox(b, textvariable=self.blockv, values=[self.SAME] + ([app.block] if app.block else []),
+                     font=(FONT, 10)).grid(row=4, column=1, sticky='we')
+        self.more = []
+        self.fill()
+        self.ok_cancel('Change all')
+
+    def target(self):
+        return next((l for l in self.same_kind if l['name'] == self.to.get()), None)
+
+    def fill(self):
+        """Details can be set for all when the markups are, or become, one type."""
+        for w in self.more:
+            w.destroy()
+        self.vars, self.more = {}, []
+        ids = {f['layer'] for f in self.feats}
+        lyr = self.target() or (self.layers[next(iter(ids))] if len(ids) == 1 else None)
+        for r, fld in enumerate(lyr['fields'] if lyr else []):
+            name = self.label(self.body, fld.get('label') or fld['name'])
+            name.grid(row=r + 5, column=0, sticky='w', pady=4, padx=(0, 14))
+            self.vars[fld['name']] = (fld, tk.StringVar(value=self.SAME))
+            box = ttk.Combobox(self.body, textvariable=self.vars[fld['name']][1], values=[self.SAME] + list(fld['choices']),
+                               state='readonly' if fld['choices'] else 'normal', font=(FONT, 10))
+            box.grid(row=r + 5, column=1, sticky='we')
+            self.more += [name, box]
+
+    def ok(self):
+        values = {}
+        for name, (fld, var) in self.vars.items():
+            if var.get() == self.SAME:
+                continue
+            values[name], bad = importer.fit(fld, var.get())
+            if bad:
+                messagebox.showinfo(APP, '%s must be a number.' % (fld.get('label') or name), parent=self)
+                return
+        to, text, block = self.target(), self.text.get(), self.blockv.get()
+        if not to and not values and text == self.SAME and block == self.SAME:
+            self.cancel()
+            return
+        self.result = {'to': to, 'values': values, 'label': None if text == self.SAME else text.strip(),
+                       'block': None if block == self.SAME else block.strip()}
+        self.destroy()
+
+
 class InventoryDialog(Dialog):
     """Everything in the library, by the PDF it was drawn on (or the file it was imported from)."""
 
@@ -1769,6 +2024,7 @@ class Glyph:
         t = add_tab('Edit')
         g = group(t, 'Selection')
         self.select_btn = rbtn(g, 'select', 'Select', lambda: self.set_mode('select'))
+        self.many_btn = rbtn(g, 'pick', 'Select Many', self.pick_export)
         rbtn(g, 'clear', 'Clear', self.clear_selection)
         g = group(t, 'Features')
         rbtn(g, 'create', 'Create', self.focus_contents)
@@ -1869,9 +2125,10 @@ class Glyph:
         self.pick_label = tk.Label(self.pick_bar, bg=PANEL, fg=TEXT, font=semi(10), anchor='w')
         self.pick_label.pack(side='left', padx=(0, 8))
         self.pick_needs = []
-        for text, command in (('Export ZIP', self.pick_zip), ('Export KMZ', self.pick_kmz), ('Clear', self.pick_clear),
+        for text, command in (('Same Type', self.pick_same), ('Change…', self.pick_change), ('Export ZIP', self.pick_zip),
+                              ('Export KMZ', self.pick_kmz), ('Clear', self.pick_clear),
                               ('Done', lambda: self.set_mode('pan'))):
-            b = ttk.Button(self.pick_bar, text=text, command=command)
+            b = make_button(self.pick_bar, text, command, text == 'Change…', padx=10, pady=4)
             b.pack(side='left', padx=(4, 0))
             if text != 'Done':
                 self.pick_needs.append(b)
@@ -2027,8 +2284,12 @@ class Glyph:
                 var = tk.StringVar(value=current)
                 entry(var)
             self.attr_vars[fld['name']] = var
+        if importer.LABEL in f['attrs']:
+            row('Map label')
+            self.attr_vars['__label'] = tk.StringVar(value=f['attrs'][importer.LABEL])
+            entry(self.attr_vars['__label'])
         details = bool(self.settings.get('pane_details'))
-        if not lyr['fields'] and not details:
+        if not lyr['fields'] and '__label' not in self.attr_vars and not details:
             tk.Label(b, text='Nothing to fill in for this feature.', bg=PANEL2, fg=MUTED, font=(FONT, 9),
                      anchor='w', padx=12).pack(fill='x', pady=(8, 0))
         if details:
@@ -2102,6 +2363,8 @@ class Glyph:
                 self.attr_err.config(text='%s must be a number.' % (fld.get('label') or fld['name']))
                 return
             new_attrs[fld['name']] = val
+        if '__label' in self.attr_vars:
+            new_attrs[importer.LABEL] = self.attr_vars['__label'].get().strip()
         self.attr_err.config(text='')
         if '__only' in self.attr_vars:      # the detailed view is open
             new_values = {}
@@ -2123,7 +2386,7 @@ class Glyph:
         f['attrs'], f['values'], f['only'] = new_attrs, new_values, new_only
         if target['id'] != lyr['id']:
             keep = {fl['name'] for fl in target['fields']}
-            f['attrs'] = {k: v for k, v in f['attrs'].items() if k in keep}
+            f['attrs'] = {k: v for k, v in f['attrs'].items() if k in keep or k == importer.LABEL}
             f['layer'] = target['id']
             if target['geometry'] == 'slope':
                 self.resize_slopes()
@@ -2242,7 +2505,7 @@ class Glyph:
             elif self.mode == 'text':
                 text = 'Drag a box around text on the PDF to copy it to the clipboard.'
             elif self.mode == 'pick':
-                text = 'Click markups to add or remove them, or drag a box around them.   Enter exports.   Esc to finish.'
+                text = 'Click markups to add or remove them, or drag a box around them. Then use the bar above the map.   Esc to finish.'
             elif self.mode == 'select':
                 text = 'Click a markup to select it.   Drag it to move it, drag its squares to reshape it.   Del deletes.'
             else:
@@ -2812,59 +3075,57 @@ class Glyph:
         m.add_command(label='Old Glyph Plan project (.gplan)…', command=self.import_project_dialog)
         m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
 
-    def imported_layer(self, geometry):
-        """The catch-all feature type for imported shapes that match nothing in the list."""
-        name = {'point': 'Imported point', 'line': 'Imported line', 'polygon': 'Imported polygon'}[geometry]
-        lyr = next((l for l in self.schema['layers'] if l['name'] == name), None)
-        if lyr is None:
-            lyr = sch.layer(name, geometry, 'IMPORTED_' + geometry.upper(), '#00b4d8', 1.2,
-                            fields=[sch.field('NAME', label='Name', show='{}')])
-            lyr['group'] = interchange.IMPORT_GROUP
-            new = copy.deepcopy(self.schema)
-            new['layers'].append(lyr)
-            self.schema = sch.normalise(new)
-            lyr = next(l for l in self.schema['layers'] if l['name'] == name)
-        return lyr
-
     def add_shapes(self, shapes, source, notes):
-        """Put imported shapes into the library, matched to feature types where possible."""
+        """Ask what the shapes in a file are, then put them in the library."""
         if not shapes:
-            messagebox.showinfo(APP, 'Nothing to import was found in that file.', parent=self.root)
+            messagebox.showinfo(APP, '\n\n'.join(['Nothing to import was found in that file.'] + notes), parent=self.root)
             return
         if len(shapes) > 20000 and not messagebox.askyesno(
                 APP, 'That file holds %d shapes. Import them all?' % len(shapes), parent=self.root):
             return
+        self.apply_attr_pane()
+        choice = ImportDialog(self.root, self, shapes, source).run()
+        if not choice:
+            return
+        self.write_settings()
         self.flush_view()
-        tally, unmatched = {}, 0
-        for shp in shapes:
-            lyr, attrs, values = interchange.match_layer(shp, self.schema)
-            if lyr is None:
-                lyr = self.imported_layer(shp['geometry'])
-                attrs = {'NAME': (shp.get('name') or '')[:120]}
-                unmatched += 1
-            pts = shp['pts']
-            if lyr['geometry'] == 'slope' and shp['geometry'] == 'point':   # a point with an angle: rebuild a short direction line
-                ang = export._number((shp.get('attrs') or {}).get('Angle') or (shp.get('attrs') or {}).get('AZIMUTH') or 0) or 0.0
-                lon, lat = pts[0]
-                d = 10.0 / 111320.0
-                dx = math.sin(math.radians(ang)) * d / max(0.1, math.cos(math.radians(lat)))
-                dy = math.cos(math.radians(ang)) * d
-                pts = [[lon - dx, lat - dy], [lon + dx, lat + dy]]
-            self.lib.put({'layer': lyr['id'], 'space': 'geo', 'pts': [list(p) for p in pts], 'attrs': attrs,
-                          'values': values, 'only': None, 'doc': None, 'source': 'import:' + os.path.basename(source)})
-            tally[lyr['name']] = tally.get(lyr['name'], 0) + 1
+        records, added, more = importer.build(shapes, choice['plan'], self.schema, [interchange.match_layer(s, self.schema) for s in shapes],
+                                              choice['block'], sch.block_field(self.schema))
+        if added:
+            new = copy.deepcopy(self.schema)
+            new['layers'] += added
+            self.schema = sch.normalise(new)
+        names = {l['id']: l['name'] for l in self.schema['layers']}
+        there = {importer.mark(r) for r in self.lib.live() if r.get('space') == 'geo'}
+        tally, again = {}, 0
+        for rec in records:
+            if importer.mark(rec) in there:
+                again += 1
+                continue
+            rec['source'] = 'import:' + os.path.basename(source)
+            self.lib.put(rec)
+            tally[names[rec['layer']]] = tally.get(names[rec['layer']], 0) + 1
         self.save()
         if self.doc:
             self.load_view()
         self.refresh_palette()
         self.redraw()
-        lines = ['%d shape%s imported from %s.' % (len(shapes), '' if len(shapes) == 1 else 's', os.path.basename(source)), '']
+        n = sum(tally.values())
+        lines = ['%d shape%s imported from %s.' % (n, '' if n == 1 else 's', os.path.basename(source)), '']
         lines += ['  %s: %d' % kv for kv in sorted(tally.items(), key=lambda kv: -kv[1])[:14]]
-        if unmatched:
-            lines += ['', '%d did not match a feature type and went to the "Imported" group.' % unmatched]
-        if self.doc:
-            lines += ['', '%d markup%s now show on this map.' % (len(self.features), '' if len(self.features) == 1 else 's')]
-        messagebox.showinfo(APP, '\n'.join(lines + ([''] + notes if notes else [])), parent=self.root)
+        if len(tally) > 14:
+            lines.append('  and %d more types' % (len(tally) - 14))
+        if again:
+            more = more + ['%d already in the library at the same spot %s left as %s.' % (
+                again, 'was' if again == 1 else 'were', 'it is' if again == 1 else 'they are')]
+        if self.doc and n:
+            mine = sum(1 for f in self.features if (self.lib.data['features'].get(f['id']) or {}).get('source') == 'import:' + os.path.basename(source))
+            lines += ['', '%d of this file\'s shapes show on this map.' % mine if mine else 'None of them fall on this map.']
+            if self.view_filter != 'all':
+                lines.append('The list on the left is set to "%s", which can hide some.' % FILTERS[self.view_filter])
+        if n:
+            lines += ['', 'To take them out again: Share > Inventory, select the file, Delete selected.']
+        messagebox.showinfo(APP, '\n'.join(lines + ([''] + more + notes if more or notes else [])), parent=self.root)
 
     def import_shapefile(self):
         paths = filedialog.askopenfilenames(parent=self.root, initialdir=self.start_dir(),
@@ -2883,11 +3144,12 @@ class Glyph:
         if not path:
             return
         try:
-            shapes = interchange.read_kml(path)
+            notes = []
+            shapes = interchange.read_kml(path, notes)
         except (ValueError, OSError, zipfile.BadZipFile) as exc:
             messagebox.showerror(APP, '%s\n\n%s' % (os.path.basename(path), exc), parent=self.root)
             return
-        self.add_shapes(shapes, path, [])
+        self.add_shapes(shapes, path, notes)
 
     def import_library(self, path=None):
         path = path or filedialog.askopenfilename(parent=self.root, initialdir=self.start_dir(),
@@ -3113,7 +3375,7 @@ class Glyph:
 
     # ---- export only what is picked on the map
     def pick_export(self):
-        """Pick markups on the map by clicking or boxing them, then export just those."""
+        """Pick markups on the map by clicking or boxing them, then export or change just those."""
         if self.mode == 'pick':
             self.set_mode('pan')
             return
@@ -3126,6 +3388,50 @@ class Glyph:
         self.set_mode('pick')
         self.picked = start
         self.pick_changed()
+
+    def pick_same(self):
+        """Add everything showing on this map that is the same type as what is selected."""
+        kinds = {f['layer'] for f in self.features if f['id'] in self.picked}
+        self.picked |= {f['id'] for f in self.features if f['layer'] in kinds and self.shown(f)}
+        self.pick_changed()
+
+    def pick_change(self):
+        """Change all the selected markups in one go; Undo puts them all back."""
+        feats = [f for f in self.features if f['id'] in self.picked and self.layer(f['layer'])]
+        if not feats:
+            return
+        new = ChangeDialog(self.root, self, feats).run()
+        if not new:
+            return
+        self.checkpoint()
+        block = sch.block_field(self.schema)
+        for f in feats:
+            lyr = self.layer(f['layer'])
+            if new['to'] and new['to']['id'] != f['layer']:
+                old, lyr = lyr, new['to']
+                attrs = {fld['name']: f['attrs'].get(fld['name'], fld.get('default', '')) for fld in lyr['fields']}
+                named = str(f['attrs'].get('NAME') or '')
+                if named and old.get('group') == interchange.IMPORT_GROUP and lyr['fields'] and lyr['fields'][0]['type'] == 'text' \
+                        and not lyr['fields'][0]['choices'] and not attrs[lyr['fields'][0]['name']]:
+                    attrs[lyr['fields'][0]['name']] = importer.fit(lyr['fields'][0], named)[0]     # an imported shape keeps its name
+                if importer.LABEL in f['attrs']:
+                    attrs[importer.LABEL] = f['attrs'][importer.LABEL]
+                f['layer'], f['attrs'] = lyr['id'], attrs
+            f['attrs'].update(new['values'])
+            if new['block'] is not None:
+                f['values'] = dict(f.get('values') or {}, **{block: new['block']})
+            if new['label'] is not None:
+                text = new['label']
+                if text == importer.USUAL:
+                    f['attrs'].pop(importer.LABEL, None)
+                else:
+                    f['attrs'][importer.LABEL] = {importer.NONE: '', 'Feature type': lyr['name'],
+                                                  'Block name': (f.get('values') or {}).get(block, '')}.get(text, text)
+        self.resize_slopes()
+        self.update_counts()
+        self.attr_for = None
+        self.pick_changed()
+        self.set_status('%d markup%s changed.   Ctrl+Z puts them back.' % (len(feats), '' if len(feats) == 1 else 's'))
 
     def pick_changed(self):
         self.picked &= {f['id'] for f in self.features}
@@ -3864,13 +4170,19 @@ class Glyph:
             painter = symbols.Painter((w, h), self.scale, ss=1 if fast else 2,
                                       origin=(self.ox - sx, self.oy - sy))
             pad = 40 + 20 * self.scale
+            crowded, used = len(feats) > 1500, set()     # with thousands on show, labels that would pile up are skipped
             for f in feats:
                 pts = [(x * self.scale + self.ox - sx, y * self.scale + self.oy - sy) for x, y in f['pts']]
                 if max(p[0] for p in pts) < -pad or min(p[0] for p in pts) > w + pad or \
                         max(p[1] for p in pts) < -pad or min(p[1] for p in pts) > h + pad:
                     continue
                 lyr = layers[f['layer']]
-                painter.feature(lyr, pts, self.label_for(f, lyr), f['id'] == self.selected or f['id'] in self.picked)
+                text = '' if crowded and fast else self.label_for(f, lyr)
+                if crowded and text:
+                    spot = (int(sum(p[0] for p in pts) / len(pts) / 44), int(sum(p[1] for p in pts) / len(pts) / 16))
+                    text = '' if spot in used else text
+                    used.add(spot)
+                painter.feature(lyr, pts, text, f['id'] == self.selected or f['id'] in self.picked)
             over = painter.result()
             img = base.copy()
             img.paste(over, (0, 0), over)
@@ -3890,6 +4202,8 @@ class Glyph:
     def label_for(self, f, lyr):
         """Map label: the slope value on slope arrows, the first text field (e.g. FC number) on points."""
         geom = lyr['geometry']
+        if importer.LABEL in f['attrs']:
+            return symbols.OwnLabel(str(f['attrs'][importer.LABEL]).strip()[:60])
         if geom not in ('slope', 'point'):
             return ''
         for fld in lyr['fields']:
@@ -4128,7 +4442,8 @@ class Glyph:
             self.palette.selection_remove(self.palette.selection())
         if mode != 'select':
             self.selected = None
-        self.pick_btn.config(bg=BTN_ON if mode == 'pick' else PANEL)
+        for b in (self.pick_btn, self.many_btn):
+            b.config(bg=BTN_ON if mode == 'pick' else PANEL)
         self.picked, self.pick_from = set(), None
         if mode == 'pick':
             self.pick_bar.place(relx=0.5, y=12, anchor='n')
@@ -4461,8 +4776,6 @@ class Glyph:
         if self.mode == 'draw' and self.draft:
             self.finish_draft()
             self.set_status()
-        elif self.mode == 'pick':
-            self.pick_zip()
         elif self.mode == 'select':
             self.edit_selected()
 

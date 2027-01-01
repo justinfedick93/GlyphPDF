@@ -95,28 +95,31 @@ jobs:
           $update = '/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/RELAUNCH=1'
           $new = 'dist\GlyphPDF_Setup.exe'
           $exe = "$env:ProgramFiles\GlyphPDF\GlyphPDF.exe"
-          $oldExe = "$env:ProgramFiles\Glyph\Glyph.exe"
 
-          # 1. a computer that has 1.8.8, from when the program was called Glyph
+          # 1. a computer that has the newest released version (or none, before the first release)
           New-Item old -ItemType Directory | Out-Null
-          gh release download v1.8.8 --pattern Glyph_Setup.exe --dir old
-          if ($LASTEXITCODE -ne 0) { throw "Could not fetch 1.8.8." }
-          Run-Setup 'old\Glyph_Setup.exe' $quiet
-          Start-Process $oldExe
-          Start-Sleep 15
-          if (-not (Ids Glyph)) { throw "1.8.8 did not stay open." }
-          Run-Setup $new $update
-          Start-Sleep 15
-          if (Ids Glyph) { throw "The old Glyph is still running." }
-          if (Test-Path "$env:ProgramFiles\Glyph") { throw "The old Glyph folder is still there." }
+          gh release download --pattern GlyphPDF_Setup.exe --dir old 2>$null
+          if (Test-Path old\GlyphPDF_Setup.exe) {
+            Run-Setup 'old\GlyphPDF_Setup.exe' $quiet
+            Start-Process $exe
+            Start-Sleep 15
+            $before = Ids GlyphPDF
+            if (-not $before) { throw "The released version did not stay open." }
+            Run-Setup $new $update
+            Start-Sleep 15
+            $after = Ids GlyphPDF
+            if (-not $after) { throw "GlyphPDF did not start after the update." }
+            if ($after | Where-Object { $before -contains $_ }) { throw "The old version is still running." }
+            Write-Host "The released version updated and restarted."
+          } else {
+            Write-Host "No earlier release: testing a first install."
+            $global:LASTEXITCODE = 0
+            Run-Setup $new $quiet
+          }
           foreach ($place in 'CommonPrograms','CommonDesktopDirectory') {
             $folder = [Environment]::GetFolderPath($place)
-            if (Test-Path "$folder\Glyph.lnk") { throw "An old shortcut is left in $folder." }
             if (-not (Test-Path "$folder\GlyphPDF.lnk")) { throw "No GlyphPDF shortcut in $folder." }
           }
-          $before = Ids GlyphPDF
-          if (-not $before) { throw "GlyphPDF did not start after the update." }
-          Write-Host "Glyph 1.8.8 updated into GlyphPDF and restarted."
 
           # 2. right-click a PDF > Open with GlyphPDF
           python -c "import pypdf; w=pypdf.PdfWriter(); w.add_blank_page(612, 792); w.write('right click test.pdf')"

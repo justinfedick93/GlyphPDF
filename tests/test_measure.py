@@ -28,6 +28,15 @@ class Units(unittest.TestCase):
         self.assertEqual([measures.bearing((0, 0), p) for p in ((0, 5), (5, 0), (-5, 0), (5, 5), (-0.001, 9))], ['000°', '090°', '270°', '045°', '000°'])
 
 
+class Notes(unittest.TestCase):
+    def test_this_version_has_release_notes(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, 'CHANGES.md'), encoding='utf-8') as handle:
+            part = handle.read().split('## %s\n' % program.VERSION)
+        self.assertEqual(len(part), 2, 'CHANGES.md has nothing about %s' % program.VERSION)
+        self.assertTrue(part[1].startswith('- '))
+
+
 class Measure(Base):
     def at(self, p):
         x, y = self.app.p2s(*p)

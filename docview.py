@@ -210,7 +210,7 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
                 if item is None:
                     m.add_separator()
                 elif item == 'recent':
-                    self.recent = tk.Menu(m, tearoff=0, postcommand=self.fill_recent)
+                    self.recent = tk.Menu(m, tearoff=0, postcommand=lambda: app.fill_recent(self.recent))
                     m.add_cascade(label='Recent', menu=self.recent)
                 else:
                     m.add_command(label=item[0], accelerator=item[1], command=item[2])
@@ -226,7 +226,8 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
             ('Fit width', 'Ctrl+2', lambda: self.set_fit('width')), None, ('Side panel', 'F4', self.toggle_side), ('Night colours', '', self.toggle_night), ('Full screen', 'F11', self.full_screen))
         add('Setup', ('Make GlyphPDF the default PDF program…', '', app.make_default), ('Preferences…', '', app.preferences))
         add('Help', ('How to use', 'F1', self.help), ('Licences', '', app.show_licences),
-            ('Check for updates', '', lambda: app.check_updates(silent=False)), ('About', '', app.show_about))
+            ('Check for updates', '', lambda: app.check_updates(silent=False)), None, ('Guide on the website', '', lambda: webbrowser.open(self.k.GUIDE)),
+            ('What is new', '', lambda: webbrowser.open(self.k.NEWS)), (self.k.MAKER, '', lambda: webbrowser.open(self.k.SITE)), ('About', '', app.show_about))
         return menu
 
     def keys(self):
@@ -390,7 +391,6 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
         if not t:
             self.page_of.config(text='of 0')
             self.page_box.delete(0, 'end')
-            c.create_text(c.winfo_width() / 2, c.winfo_height() / 2, text='Open a PDF with Ctrl+O', fill='#5b6470', font=(self.k.FONT, 13), tags='empty')
             return
         self.drawn_scale = self.scale()
         self.photos, self.jobs = {}, []

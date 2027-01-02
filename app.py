@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import webbrowser
 import zipfile
 import threading
 import time
@@ -33,6 +34,7 @@ import instance
 import library
 import listbuild
 import measures
+import opening
 import pdfdoc
 import pdfsave
 import schema as sch
@@ -43,7 +45,7 @@ import tour
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.16.0'
+VERSION = '1.17.0'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -164,6 +166,32 @@ def point_in_polygon(px, py, pts):
 # ==========================================================================
 # Dialogs
 # ==========================================================================
+MAKER, SITE = 'Atlas Endeavour Projects', 'https://atlasendeavour.ca'
+GUIDE, NEWS = SITE + '/docs/glyphpdf/', SITE + '/releases/#glyphpdf'
+
+
+def before():
+    """Where settings were kept up to 1.16.0."""
+    return os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'ATLAS Projects')
+
+
+def own_folder():
+    """The folder for settings, saved lists and recovery copies. One from an earlier version is moved here whole."""
+    new = os.path.join(os.path.dirname(before()), MAKER, 'GlyphPDF')
+    old = os.path.join(before(), 'Glyph')
+    if os.path.isdir(old) and not os.path.exists(new):
+        try:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            os.rename(old, new)
+        except OSError:
+            return old                  # something has it open: carry on there and move it next time
+        try:
+            os.rmdir(before())          # only when nothing else is in it
+        except OSError:
+            pass
+    return new
+
+
 SIZE = '{size}'             # in a markup's own map label: its length or area, worked out as it is shown
 RULERS = {'line': sch.layer('Measured Distance', 'line', 'MEASURED_DISTANCE', '#e8590c', 1.2, fields=[sch.field('NAME', label='Name')]),
           'polygon': sch.layer('Measured Area', 'polygon', 'MEASURED_AREA', '#e8590c', 1.2, fields=[sch.field('NAME', label='Name')])}
@@ -1788,7 +1816,7 @@ class GcpDialog(Dialog):
 # ==========================================================================
 # Main application
 # ==========================================================================
-class Glyph:
+class Glyph(opening.Opening):
     def __init__(self, root):
         self.root = root
         root.title(APP)
@@ -1797,9 +1825,8 @@ class Glyph:
             root.iconbitmap(default=resource('glyph.ico'))
         except tk.TclError:
             pass
-        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
-        self.settings_path = os.path.join(base, 'ATLAS Projects', 'Glyph', 'settings.json')
-        self.old_settings_path = os.path.join(base, 'ATLAS Projects', 'Glyph Plan', 'settings.json')
+        self.settings_path = os.path.join(own_folder(), 'settings.json')
+        self.old_settings_path = os.path.join(before(), 'Glyph Plan', 'settings.json')
         self.settings = self.read_settings()
         root.geometry(self.settings.get('geometry', '1320x860'))
         root.minsize(960, 600)
@@ -1857,6 +1884,7 @@ class Glyph:
 
         self.view = None                # 'map' or 'doc'
         self.build_ui()
+        self.start_opening(self.kit)
         self.refresh_attr_pane(force=True)
         self.refresh_palette()
         self.set_mode('pan')
@@ -1932,6 +1960,10 @@ class Glyph:
         menu = tk.Menu(root)
         m = tk.Menu(menu, tearoff=0)
         m.add_command(label='Open PDF…', accelerator='Ctrl+O', command=self.open_pdf_dialog)
+        recent = tk.Menu(m, tearoff=0)
+        recent.config(postcommand=lambda: self.fill_recent(recent))
+        m.add_cascade(label='Recent', menu=recent)
+        m.add_command(label='Close this map', accelerator='Ctrl+W', command=self.close_map)
         m.add_command(label='Save', accelerator='Ctrl+S', command=lambda: self.save(announce=True))
         m.add_command(label='Print…', accelerator='Ctrl+P', command=self.print_map)
         m.add_separator()
@@ -1983,6 +2015,9 @@ class Glyph:
         m.add_command(label='Walkthrough', command=self.start_tour)
         m.add_command(label='Licences', command=self.show_licences)
         m.add_command(label='Check for updates', command=lambda: self.check_updates(silent=False))
+        m.add_command(label='Guide on the website', command=lambda: webbrowser.open(GUIDE))
+        m.add_command(label='What is new', command=lambda: webbrowser.open(NEWS))
+        m.add_command(label=MAKER, command=lambda: webbrowser.open(SITE))
         m.add_command(label='About', command=self.show_about)
         menu.add_cascade(label='Help', menu=m)
         self.menus = {'map': menu}
@@ -2199,7 +2234,10 @@ class Glyph:
         self.attr_info = None
         self.move_from = None
 
-        self.canvas = tk.Canvas(self.main, bg=CANVAS, highlightthickness=0, cursor='fleur')
+        self.map_area = tk.Frame(self.main, bg=LINE)
+        self.map_area.pack(side='left', fill='both', expand=True)
+        self.map_strip = tk.Frame(self.map_area, bg=PANEL)
+        self.canvas = tk.Canvas(self.map_area, bg=CANVAS, highlightthickness=0, cursor='fleur')
         self.picked, self.pick_from = set(), None
         self.pick_bar = tk.Frame(self.canvas, bg=PANEL, highlightthickness=1, highlightbackground=ACCENT, padx=10, pady=6)
         self.pick_label = tk.Label(self.pick_bar, bg=PANEL, fg=TEXT, font=semi(10), anchor='w')
@@ -2255,8 +2293,11 @@ class Glyph:
             '<F1>': (False, lambda: self.show_help()),
             '<KeyPress-space>': (True, lambda: self.set_space(True)),
             '<KeyRelease-space>': (False, lambda: self.set_space(False)),
+            '<Control-w>': (False, self.close_map),
+            '<Control-Tab>': (False, self.next_map),
+            '<Control-Shift-Tab>': (False, lambda: self.next_map(-1)),
             '<Control-p>': (False, self.print_map)}
-        kit = types.SimpleNamespace(APP=APP, FONT=FONT, BG=BG, PANEL=PANEL, PANEL2=PANEL2, LINE=LINE, CANVAS=CANVAS, TEXT=TEXT, MUTED=MUTED,
+        kit = types.SimpleNamespace(APP=APP, MAKER=MAKER, SITE=SITE, GUIDE=GUIDE, NEWS=NEWS, FONT=FONT, BG=BG, PANEL=PANEL, PANEL2=PANEL2, LINE=LINE, CANVAS=CANVAS, TEXT=TEXT, MUTED=MUTED,
                                     ACCENT=ACCENT, BTN_ON=BTN_ON, semi=semi, make_button=make_button, Dialog=Dialog)
         kit.__dict__.update(docactions.make_dialogs(kit))
         kit.__dict__.update(docforms.make_dialogs(kit))
@@ -2393,7 +2434,7 @@ class Glyph:
         if self.attr_pane.winfo_ismapped():
             self.attr_pane.pack_forget()
         else:
-            self.attr_pane.pack(side='right', fill='y', padx=(1, 0), before=self.canvas)
+            self.attr_pane.pack(side='right', fill='y', padx=(1, 0), before=self.map_area)
             if self.mode != 'select':
                 self.set_mode('select')
 
@@ -2640,11 +2681,9 @@ class Glyph:
         self.root.destroy()
 
     def load_arg(self):
-        if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
-            if sys.argv[1].lower().endswith('.gplan'):
-                self.import_project(sys.argv[1])
-            else:
-                self.open_pdf(sys.argv[1])
+        named = [a for a in sys.argv[1:] if os.path.isfile(a)]
+        if named:
+            self.take_files(named)
         elif not self.doc:
             self.set_status()
 
@@ -3213,9 +3252,9 @@ class Glyph:
         return self.docs.open(path)
 
     def take_requests(self):
-        """Files opened from Explorer while this window is up come here as tabs. A second map gets its own window."""
+        """Files opened from Explorer while this window is up come here as tabs."""
         def willing(path):
-            return not self.root.grab_current() and os.path.isfile(path) and not (self.doc and self.view_for(path) == 'map')
+            return not self.root.grab_current() and os.path.isfile(path)
         try:
             instance.answer(self.spool(), willing, lambda path: self.root.after(1, lambda: (self.come_forward(), self.open_pdf(path))))
         except OSError:
@@ -3235,6 +3274,7 @@ class Glyph:
         self.set_view('map')
         self.finish_draft()
         self.save()
+        self.keep_place()
         try:
             self.load_document(path)
         except Exception as exc:
@@ -3249,7 +3289,8 @@ class Glyph:
         self.features, self.view_sig, self.view_pts = [], {}, {}
         self.take_carried()
         self.after_open()
-        self.root.after(50, self.ask_block)
+        if self.map_opened(path):
+            self.root.after(50, self.ask_block)
 
     def take_carried(self):
         """A PDF saved with markups: offer the ones this library lacks, then show them live instead of as artwork."""
@@ -3374,8 +3415,8 @@ class Glyph:
             lines += ['', 'To take them out again: Share > Inventory, select the file, Delete selected.']
         messagebox.showinfo(APP, '\n'.join(lines + ([''] + more + notes if more or notes else [])), parent=self.root)
 
-    def import_shapefile(self):
-        paths = filedialog.askopenfilenames(parent=self.root, initialdir=self.start_dir(),
+    def import_shapefile(self, path=None):
+        paths = [path] if path else filedialog.askopenfilenames(parent=self.root, initialdir=self.start_dir(),
                                             filetypes=[('Shapefile', '*.shp')])
         for path in paths or []:
             try:
@@ -3385,8 +3426,8 @@ class Glyph:
                 continue
             self.add_shapes(shapes, path, notes)
 
-    def import_kml(self):
-        path = filedialog.askopenfilename(parent=self.root, initialdir=self.start_dir(),
+    def import_kml(self, path=None):
+        path = path or filedialog.askopenfilename(parent=self.root, initialdir=self.start_dir(),
                                           filetypes=[('KML / KMZ', '*.kml *.kmz')])
         if not path:
             return
@@ -5531,6 +5572,9 @@ class Glyph:
 
     def show_help(self):
         text = (
+            'OPENING FILES\n'
+            'Drop PDFs, KML, KMZ, shapefiles or pictures anywhere on the window. Each PDF gets a tab; right-click\n'
+            'a tab to give it a window of its own.\n\n'
             'MARKING UP A MAP\n'
             '1.  Open PDF. If your list asks for a block, site or project name, enter it.\n'
             '2.  Click a feature in the list on the left, then draw it on the map.\n'
@@ -5576,8 +5620,11 @@ class Glyph:
         tk.Label(p, text='Version %s' % VERSION, font=semi(11), bg=BG, fg=ACCENT).pack(pady=(2, 2))
         tk.Label(p, text='PDF viewer, map markup and field mapping', font=(FONT, 10), bg=BG, fg=MUTED).pack(pady=(0, 14))
         tk.Frame(p, height=1, bg=LINE).pack(fill='x', pady=(0, 14))
-        tk.Label(p, text='ATLAS Projects', font=semi(13), bg=BG, fg=TEXT).pack()
-        tk.Label(p, text='Justin Fedick', font=(FONT, 10), bg=BG, fg='#3b424a').pack(pady=(0, 14))
+        tk.Label(p, text=MAKER, font=semi(13), bg=BG, fg=TEXT).pack()
+        tk.Label(p, text='Justin Fedick', font=(FONT, 10), bg=BG, fg='#3b424a').pack()
+        link = tk.Label(p, text=SITE.split('//')[1], font=(FONT, 10, 'underline'), bg=BG, fg=ACCENT, cursor='hand2')
+        link.pack(pady=(2, 14))
+        link.bind('<Button-1>', lambda e: webbrowser.open(SITE))
         where = 'Installed' if updater.is_installed_copy() else ('Running from ' + os.path.dirname(
             os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__)))
         info = '%s\nLibrary: %s\nMarkups in library: %d' % (where, self.lib.path, len(self.lib.live()))
@@ -5587,11 +5634,35 @@ class Glyph:
             side='right', padx=(0, 8))
         dlg.run()
 
+def self_test(report):
+    """Run by the build: are the parts that come as separate libraries inside the finished program?"""
+    import io
+    import pypdf
+    import pagework
+    root, said = tk.Tk(), []
+    said.append('drop %s' % opening.listen(root, print, print, print))
+    w = pypdf.PdfWriter()
+    w.add_blank_page(100, 100)
+    buf = io.BytesIO()
+    w.write(buf)
+    said.append('encrypt %s' % bool(pdfdoc.Doc('', 'a', data=pagework.protect(buf.getvalue(), 'a', 'b')).encrypted))
+    root.destroy()
+    with open(report, 'w') as handle:
+        handle.write('\n'.join(said))
+
+
 def main():
-    if len(sys.argv) > 1 and sys.argv[1].lower().endswith('.pdf') and os.path.isfile(sys.argv[1]):
-        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
-        if instance.hand_over(os.path.join(base, 'ATLAS Projects', 'Glyph', 'open'), os.path.abspath(sys.argv[1])):
-            return                          # a window that was already up has taken it
+    if sys.argv[1:2] == ['--self-test']:
+        return self_test(sys.argv[2])
+    named = [a for a in sys.argv[1:] if os.path.isfile(a)]
+    if named and '--new' not in sys.argv and all(a.lower().endswith('.pdf') for a in named):
+        for a in list(named):
+            if not instance.hand_over(os.path.join(own_folder(), 'open'), os.path.abspath(a)):
+                break
+            named.remove(a)                 # a window that was already up has taken it
+        if not named:
+            return
+        sys.argv[1:] = named
     root = tk.Tk()
     resolve_fonts(root)
     Glyph(root)

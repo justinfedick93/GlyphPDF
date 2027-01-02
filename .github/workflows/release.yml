@@ -118,6 +118,15 @@ jobs:
             $global:LASTEXITCODE = 0
             Run-Setup $new $quiet
           }
+          $test = Start-Process $exe -ArgumentList '--self-test',"$env:TEMP\self.txt" -PassThru -Wait
+          $said = (Get-Content "$env:TEMP\self.txt") -join ', '
+          Write-Host "Self-test: $said"
+          if ($said -ne 'drop True, encrypt True') { throw "A part is missing from the finished program." }
+          $entry = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'GlyphPDF'
+          if ($entry.Publisher -ne 'Atlas Endeavour Projects') { throw "Publisher: $($entry.Publisher)" }
+          if (Test-Path 'HKLM:\Software\ATLAS Projects\GlyphPDF') { throw "The key under the old name is left." }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Atlas Endeavour Projects\GlyphPDF")) { throw "The settings folder was not moved or made." }
+          if (Test-Path "$env:LOCALAPPDATA\ATLAS Projects\Glyph") { throw "The old settings folder is left." }
           foreach ($place in 'CommonPrograms','CommonDesktopDirectory') {
             $folder = [Environment]::GetFolderPath($place)
             if (-not (Test-Path "$folder\GlyphPDF.lnk")) { throw "No GlyphPDF shortcut in $folder." }
@@ -163,6 +172,12 @@ jobs:
         if: steps.version.outputs.exists == 'false' && github.event_name != 'pull_request'
         shell: bash
         run: |
-          gh release create "v${{ steps.version.outputs.version }}" dist/GlyphPDF_Setup.exe dist/latest.json --title "GlyphPDF ${{ steps.version.outputs.version }}" --notes "New computers: download and run GlyphPDF_Setup.exe. Computers that already have GlyphPDF offer the update at their next start." --latest
+          python - <<'PY'
+          import re
+          version = re.search(r"^VERSION = '([^']+)'", open('app.py', encoding='utf-8').read(), re.M).group(1)
+          part = re.search(r'^## %s\n(.*?)(?=^## |\Z)' % re.escape(version), open('CHANGES.md', encoding='utf-8').read(), re.M | re.S).group(1).strip()
+          open('notes.md', 'w', encoding='utf-8').write(part + '\n\nNew computers: download and run GlyphPDF_Setup.exe. Computers that already have GlyphPDF get the update at their next start.\n')
+          PY
+          gh release create "v${{ steps.version.outputs.version }}" dist/GlyphPDF_Setup.exe dist/latest.json --title "GlyphPDF ${{ steps.version.outputs.version }}" --notes-file notes.md --latest
         env:
           GH_TOKEN: ${{ github.token }}

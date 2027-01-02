@@ -1,5 +1,6 @@
 GLYPHPDF - PDF viewer and logging plan markup tool, with a shared shape library
-ATLAS Projects / Justin Fedick
+Atlas Endeavour Projects / Justin Fedick
+https://atlasendeavour.ca
 
 BUILD
 Double-click Build_EXE.cmd on Windows with Python 3 installed.
@@ -141,6 +142,14 @@ TWO VIEWS
 A georeferenced PDF opens in the map view; any other PDF opens in the document view. The
 Document and Map buttons at the top right switch, and GlyphPDF remembers the choice for
 that file. Opening a PDF from Explorer adds a tab to a window that is already open.
+
+OPENING FILES
+Drop files anywhere on the window, use File > Open, click a recent file on the start
+screen, or right-click a PDF in Explorer. PDFs open as tabs, maps and documents each in
+their own view. Dropped KML, KMZ and .shp files go to the import window; pictures become a
+new document. Ctrl+Tab goes to the next tab, Ctrl+W closes one, and right-clicking a tab
+opens it in a window of its own. Closing a map loses nothing: markups are in the library.
+Undo starts afresh each time a map tab is picked.
 
 THE MARKUP LIST
 Sort above the list orders it A to Z, by points, lines and areas, or most used first; or drag
@@ -292,6 +301,7 @@ app.py          the program             geo.py        GeoPDF reading + projectio
 library.py      the shape library       schema.py     feature lists
 symbols.py      map symbology           export.py     GeoPackage / shapefile / ZIP
 docview.py, docactions.py, docforms.py, docmore.py   the document view and its tools
+opening.py      dropped files, map tabs, recent files, start screen
 pagework.py     blacking out, comparing, pictures as pages, passwords
 pagedit.py      changes to what is on a page
 formfields.py   form fields: made, read, written, found on a printed page

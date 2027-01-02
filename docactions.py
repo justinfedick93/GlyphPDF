@@ -132,6 +132,8 @@ class Actions:
         self.refit()
         self.refresh()
         self.show_pane(self.pane)
+        if tab and self.mode != self.last_tool():
+            self.set_mode(self.last_tool(), passing=True)
         self.app.update_title()
         self.status()
         self.show_style()
@@ -455,7 +457,7 @@ class Actions:
         to = self.note_to.get(pick[0]) if pick else None
         if to:
             if self.mode != 'select':
-                self.set_mode('select')
+                self.set_mode('select', passing=True)
             self.tab.selected = to
             m, i = self.mark()
             if m:
@@ -740,7 +742,7 @@ class Actions:
 
     def hold(self, mark, w, h):
         """Something ready to be put on the page with the next click."""
-        self.set_mode('select')
+        self.set_mode('select', passing=True)
         self.pending = (mark, w, h)
         self.show_cursor()
         self.status()
@@ -765,7 +767,7 @@ class Actions:
             return
         t.d.checkpoint()
         t.d.on_page(page).append(mark)
-        self.set_mode('select')
+        self.set_mode('select', passing=True)
         t.selected = (page.uid, mark['id'])
         self.changed()
 

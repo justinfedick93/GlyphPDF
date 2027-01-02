@@ -69,6 +69,7 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
         self.mode, self.pending = 'select', None
         self.color = {'highlight': '#ffe600', 'note': '#ffe600', 'text': '#212529'}
         self.ink, self.pen_width, self.text_size = '#e03131', 2.0, 12
+        self.recall_style()
         self.layout, self.total, self.drawn_scale = [], (1, 1), 1
         self.press = self.draft = self.editor = self.hover = self.pan = None
         self.jobs, self.job = [], None
@@ -198,7 +199,7 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
         rbtn(g, 'text', 'As Text', self.export_text)
         self.forms_ribbon(add_tab, group, rbtn)
         self.more_ribbon(add_tab, group, rbtn)
-        self.set_mode('select')
+        self.set_mode(self.last_tool())
 
     def menu(self):
         """The menu bar while documents are showing."""
@@ -684,8 +685,13 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
         self.show_cursor()
 
     # ------------------------------------------------------------ tools
-    def set_mode(self, mode):
+    PASSING = ('calibrate', 'redact', 'snap')       # done once and left: never the tool to come back to
+
+    def set_mode(self, mode, passing=False):
+        """Pick up a tool. It is the one to come back to next time, unless it is only needed in `passing`."""
         self.stop_editor()
+        if not passing and mode not in self.PASSING:
+            self.app.settings['doc_tool'] = mode
         self.route = self.at_mouse = None
         if mode != self.mode:
             self.radio_name = self.over = None
@@ -701,6 +707,28 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
         if self.tab:
             self.status()
             self.overlay()
+
+    def last_tool(self):
+        """The tool that was in hand last, also when that was before GlyphPDF was closed."""
+        tool = self.app.settings.get('doc_tool')
+        known = tool in self.buttons or tool in ('cloud', 'callout', 'polyline', 'polygon')
+        if not known or tool in self.PASSING or (self.tab and self.tab.d.locked and tool != 'hand'):
+            return 'select'
+        return tool
+
+    def recall_style(self):
+        """Colours and sizes as they were left."""
+        kept = self.app.settings.get('doc_style')
+        if not isinstance(kept, dict):
+            return
+        color = lambda c: isinstance(c, str) and re.fullmatch('#[0-9a-fA-F]{6}', c)
+        self.color.update({k: c for k, c in (kept.get('color') or {}).items() if k in self.color and color(c)} if isinstance(kept.get('color'), dict) else {})
+        self.ink = kept['ink'] if color(kept.get('ink')) else self.ink
+        size = lambda name, low, high, now: kept[name] if isinstance(kept.get(name), (int, float)) and low <= kept[name] <= high else now
+        self.pen_width, self.text_size = size('pen', 0.25, 40, self.pen_width), size('text', 4, 200, self.text_size)
+
+    def keep_style(self):
+        self.app.settings['doc_style'] = {'color': dict(self.color), 'ink': self.ink, 'pen': self.pen_width, 'text': self.text_size}
 
     def show_cursor(self):
         self.canvas.config(cursor='crosshair' if self.pending else {'hand': 'fleur', 'select': 'arrow', 'content': 'arrow', 'fields': 'arrow', 'newtext': 'xterm', 'highlight': 'xterm', 'underline': 'xterm',
@@ -766,6 +794,7 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
             self.color[self.mode] = color
         else:
             self.ink = color
+        self.keep_style()
         self.show_style()
 
     def more_colors(self):
@@ -792,6 +821,7 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
             self.text_size = v
         else:
             self.pen_width = v
+        self.keep_style()
         self.show_style()
         self.canvas.focus_set()
 
@@ -879,7 +909,11 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
         t = self.tab
         if not t:
             return
+        typing = bool(self.editor and self.editor.get('fresh'))
         self.stop_editor()
+        if typing:                      # this click only ends the typing; the tool is still in hand for the next one
+            self.press = None
+            return
         i, x, y = self.from_screen(e.x, e.y)
         self.press = (e.x, e.y, i, x, y)
         if self.mode == 'hand' and not self.pending:
@@ -1315,7 +1349,6 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
             self.tab.d.on_page(self.tab.d.pages[i]).append(
                 annots.new('note', self.author(), color=self.color['note'], text=text, pts=[[x - annots.NOTE / 2, y - annots.NOTE / 2]]))
             self.changed()
-        self.set_mode('select')
 
     def comment_on(self, i, mark):
         text = self.ask_text(annots.NAMES[mark['kind']], mark.get('text') or '')
@@ -1407,7 +1440,7 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
         if not self.tab or not self.may_change():
             return
         if self.mode != 'select':
-            self.set_mode('select')
+            self.set_mode('select', passing=True)
         d, here = self.tab.d, self.current()
         if w is None:
             i, v = next(((i, v) for i, v in self.fillable() if i >= here and v['kind'] in ('text', 'choice') and not d.value(v)), (None, None))
@@ -1480,7 +1513,6 @@ class DocView(docmore.More, docforms.FormTools, docactions.Actions):
                 annots.fit_text(m)
                 d.on_page(d.pages[d.place(ed['page'])]).append(m)
                 self.changed()
-                self.set_mode('select')
         elif keep and text != m['text']:
             d.checkpoint()
             if text:

@@ -33,6 +33,19 @@ def listen(root, entered, left, dropped):
         return False
 
 
+def installing():
+    """True while GlyphPDF's installer runs. It closes the windows itself, so this is no time for a question."""
+    if sys.platform != 'win32':
+        return False
+    import ctypes
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.OpenMutexW.restype = ctypes.c_void_p
+    handle = k.OpenMutexW(0x00100000, False, 'GlyphSetupRunning')
+    if handle:
+        k.CloseHandle(ctypes.c_void_p(handle))
+    return bool(handle) or ctypes.get_last_error() == 5         # there, but started as administrator
+
+
 def program():
     """The command that starts GlyphPDF."""
     return [sys.executable] if getattr(sys, 'frozen', False) else [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'app.py')]
@@ -146,6 +159,32 @@ class Opening:
                 for w in (row, a, b):
                     w.bind('<Button-1>', lambda e, v=p: self.root.after(1, lambda: self.open_recent(v)))
             frame.place(relx=0.5, rely=0.45, anchor='center')
+
+    # ------------------------------------------------------------ closing with several tabs open
+    def close_tabs(self):
+        """Ask before several tabs go at once. True to go on closing."""
+        n = len(self.map_tabs) + len(self.docs.tabs)
+        if n < 2 or self.settings.get('ask_close') is False or installing():
+            return True
+        k = self.look
+        dlg = k.Dialog(self.root, 'Close GlyphPDF')
+        k_ask = tk.BooleanVar(value=True)
+        tk.Label(dlg.body, text='Close all %d tabs?' % n, bg=k.BG, fg=k.TEXT, font=k.semi(13), anchor='w').pack(fill='x')
+        unsaved = sum(t.d.dirty for t in self.docs.tabs)
+        text = ('%d %s changes that are not saved. You will be asked about %s next.' % (
+            unsaved, 'document has' if unsaved == 1 else 'documents have', 'it' if unsaved == 1 else 'each')) if unsaved else 'Everything in them is saved.'
+        tk.Label(dlg.body, text=text, bg=k.BG, fg=k.MUTED, font=(k.FONT, 10), anchor='w').pack(fill='x', pady=(6, 12))
+        tk.Checkbutton(dlg.body, text='Ask me every time', variable=k_ask, bg=k.BG, fg=k.TEXT, selectcolor='#ffffff', activebackground=k.BG, highlightthickness=0,
+                       font=(k.FONT, 10)).pack(anchor='w')
+
+        def ok():
+            self.settings['ask_close'] = k_ask.get()
+            dlg.result = True
+            dlg.destroy()
+        dlg.ok = ok
+        dlg.bind('<Return>', lambda e: ok())
+        dlg.ok_cancel('Close all')
+        return bool(dlg.run())
 
     # ------------------------------------------------------------ a tab for each map
     def same(self, a, b):

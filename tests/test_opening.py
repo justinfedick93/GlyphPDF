@@ -137,6 +137,35 @@ class Opening(Base):
         while a.docs.tabs:
             a.docs.close_tab()
 
+    def test_asks_before_closing_several_tabs(self):
+        a = self.app
+        self.only_first()
+        asked, answer = [], [None]
+
+        def run(dlg, focus=None):
+            asked.append([w.cget('text') for w in dlg.body.winfo_children()][0])
+            dlg.ok() if answer[0] else dlg.cancel()
+            return dlg.result
+        with mock.patch.object(program.Dialog, 'run', run):
+            self.assertTrue(a.close_tabs())                     # one tab: no question
+            a.open_document(test_document.paper(self.path('second.pdf')))
+            self.assertFalse(a.close_tabs())
+            self.assertEqual(asked, ['Close all 2 tabs?'])
+            a.close_app()                                       # answered no: still here
+            self.assertTrue(self.root.winfo_exists() and a.docs.tabs)
+            answer[0] = True
+            self.assertTrue(a.close_tabs())
+            a.settings['ask_close'] = False
+            n = len(asked)
+            self.assertTrue(a.close_tabs())
+            self.assertEqual(len(asked), n)
+            a.settings.pop('ask_close')
+            with mock.patch.object(opening, 'installing', lambda: True):
+                self.assertTrue(a.close_tabs())
+            self.assertEqual(len(asked), n)
+        a.docs.close_tab()
+        a.set_view('map')
+
     def test_recent(self):
         a = self.app
         self.only_first()

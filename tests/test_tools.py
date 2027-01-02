@@ -254,6 +254,41 @@ class Tools(Base):
         rows = list(csv.reader(open(out, encoding='utf-8-sig')))
         self.assertEqual((rows[1][0], rows[1][1], rows[1][4]), ('1', 'Rectangle', "'=1+1"))
 
+    def test_the_last_tool_comes_back(self):
+        path, v = paper(self.path('tool.pdf')), self.v
+        self.app.open_pdf(path)
+        self.pump(0.2)
+        v.set_mode('text')
+        self.drag((100, 200), (150, 210), (260, 220))
+        v.editor['widget'].insert('1.0', 'One')
+        self.click(400, 500)                                    # ends the typing and nothing more
+        self.assertEqual((v.mode, v.editor, len(self.marks())), ('text', None, 1))
+        self.drag((100, 300), (150, 310), (260, 320))           # so a second box can follow at once
+        v.editor['widget'].insert('1.0', 'Two')
+        v.stop_editor()
+        self.assertEqual(len(self.marks()), 2)
+        v.set_mode('pen')
+        v.set_color('#1971c2')
+        v.size_box.set('3')
+        v.set_size()
+        v.next_field(None, 1)                                   # a detour
+        self.assertEqual((v.mode, v.last_tool()), ('select', 'pen'))
+        self.app.open_pdf(paper(self.path('tool2.pdf')))
+        self.assertEqual(v.mode, 'pen')
+        v.set_mode('redact')
+        self.assertEqual(v.last_tool(), 'pen')                  # never comes back by itself
+        v.ink, v.pen_width = '#e03131', 2.0                     # as after a restart
+        v.recall_style()
+        self.assertEqual((v.ink, v.pen_width), ('#1971c2', 3.0))
+        self.app.settings['doc_style'] = {'ink': 'red;', 'pen': 'x', 'color': 7}
+        v.recall_style()
+        self.assertEqual((v.ink, v.pen_width), ('#1971c2', 3.0))
+        self.app.settings['doc_tool'] = 'nonsense'
+        self.assertEqual(v.last_tool(), 'select')
+        v.ink, v.pen_width = '#e03131', 2.0
+        v.keep_style()
+        v.set_mode('select')
+
     @unittest.skipUnless(sys.platform == 'win32', 'the Windows clipboard')
     def test_windows_clipboard(self):
         from PIL import ImageGrab

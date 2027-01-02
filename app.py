@@ -45,7 +45,7 @@ import tour
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.17.0'
+VERSION = '1.17.1'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -2313,6 +2313,8 @@ class Glyph(opening.Opening):
         self.key_maps = {'map': map_keys, 'doc': doc_keys}
         for seq in set(map_keys) | set(doc_keys):
             root.bind(seq, lambda e, s=seq: self.on_key(s))
+        if self.settings.get('doc_ribbon') in [n for n, _ in self.view_tabs['doc']]:
+            self.view_last['doc'] = self.settings['doc_ribbon']
         self.set_view(self.settings.get('view') if self.settings.get('view') in ('map', 'doc') else 'map')
 
     # ------------------------------------------------------- ribbon / panes
@@ -2415,6 +2417,8 @@ class Glyph(opening.Opening):
         self.tab_buttons[name].config(fg=ACCENT, font=semi(10))
         self.tab_lines[name].config(bg=ACCENT)
         self.tab = name
+        if self.view == 'doc':
+            self.settings['doc_ribbon'] = name
 
     def clear_selection(self):
         self.selected = None
@@ -2652,6 +2656,8 @@ class Glyph(opening.Opening):
         return d if d and os.path.isdir(d) else os.path.expanduser('~')
 
     def close_app(self):
+        if not self.relaunch and not self.close_tabs():
+            return
         if not self.save():
             if not messagebox.askyesno(APP, 'The library could not be saved. Close anyway and lose the last changes?',
                                        parent=self.root):
@@ -3972,6 +3978,8 @@ class Glyph(opening.Opening):
               'On: also block, CP and licence per markup, "this map only", measurements and its source PDF.')
         dlg.label(b, 'Drawing', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
         check(snap, 'Snap to existing vertices', 'New points jump onto a nearby corner of another markup.')
+        ask = tk.BooleanVar(value=self.settings.get('ask_close') is not False)
+        check(ask, 'Ask before closing several tabs', 'When GlyphPDF closes with more than one tab open.')
         dlg.label(b, 'Units', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
         row = tk.Frame(b, bg=BG)
         row.pack(anchor='w')
@@ -4000,6 +4008,7 @@ class Glyph(opening.Opening):
         def ok():
             self.settings['pane_details'] = bool(full.get())
             self.settings['snap'] = bool(snap.get())
+            self.settings['ask_close'] = bool(ask.get())
             self.settings['auto_update'] = bool(auto.get())
             self.settings['length_unit'] = next(k for k, v in measures.LENGTHS.items() if v[0] == units[0].get())
             self.settings['area_unit'] = next(k for k, v in measures.AREAS.items() if v[0] == units[1].get())

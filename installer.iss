@@ -14,7 +14,10 @@
 AppId={{B6B0E7B2-6F0C-4E7B-9C1B-7A1D4C3E5F21}
 AppName=GlyphPDF
 AppVersion={#AppVersion}
-AppPublisher=ATLAS Projects
+AppPublisher=Atlas Endeavour Projects
+AppPublisherURL=https://atlasendeavour.ca
+AppSupportURL=https://atlasendeavour.ca/docs/glyphpdf/
+AppUpdatesURL=https://atlasendeavour.ca/releases/#glyphpdf
 DefaultDirName={autopf}\GlyphPDF
 UsePreviousAppDir=no
 ArchitecturesAllowed=x64compatible
@@ -82,11 +85,13 @@ Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; V
 Root: HKA; Subkey: "Software\Classes\Applications\GlyphPDF.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "GlyphPDF"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Applications\GlyphPDF.exe\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\Applications\GlyphPDF.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\GlyphPDF.exe"" ""%1"""
-Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "GlyphPDF"
-Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "PDF viewer, map markup and field mapping"
-Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "GlyphPDF.pdf"
-Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "GlyphPDF"; ValueData: "Software\ATLAS Projects\GlyphPDF\Capabilities"; Flags: uninsdeletevalue
+; the key under the name used up to 1.16.0
+Root: HKA; Subkey: "Software\ATLAS Projects\GlyphPDF"; ValueType: none; Flags: deletekey
+Root: HKA; Subkey: "Software\Atlas Endeavour Projects\GlyphPDF"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Atlas Endeavour Projects\GlyphPDF\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "GlyphPDF"
+Root: HKA; Subkey: "Software\Atlas Endeavour Projects\GlyphPDF\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "PDF viewer, map markup and field mapping"
+Root: HKA; Subkey: "Software\Atlas Endeavour Projects\GlyphPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "GlyphPDF.pdf"
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "GlyphPDF"; ValueData: "Software\Atlas Endeavour Projects\GlyphPDF\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\GlyphPDF.exe"; Description: "Start GlyphPDF"; Flags: nowait postinstall skipifsilent runasoriginaluser
@@ -133,4 +138,10 @@ begin
   CloseProgram(ExpandConstant('{app}\GlyphPDF.exe'));
   CloseProgram(ExpandConstant('{autopf}\Glyph\Glyph.exe'));
   CloseProgram(ExpandConstant('{localappdata}\Programs\Glyph\Glyph.exe'));
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if Step = ssPostInstall then
+    RegDeleteKeyIfEmpty(HKA, 'Software\ATLAS Projects');
 end;

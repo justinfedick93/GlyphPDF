@@ -1,7 +1,7 @@
 # GlyphPDF
 
 PDF viewer, map markup and field mapping, with a shared shape library.
-ATLAS Projects / Justin Fedick.
+[Atlas Endeavour Projects](https://atlasendeavour.ca) / Justin Fedick.
 
 - Opens any PDF; marks up georeferenced maps with ready-made or custom feature lists.
 - Keeps every markup in a shape library by ground position, so it shows on every map that overlaps it.

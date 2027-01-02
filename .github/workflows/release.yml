@@ -118,6 +118,15 @@ jobs:
             $global:LASTEXITCODE = 0
             Run-Setup $new $quiet
           }
+          $test = Start-Process $exe -ArgumentList '--self-test',"$env:TEMP\self.txt" -PassThru -Wait
+          $said = (Get-Content "$env:TEMP\self.txt") -join ', '
+          Write-Host "Self-test: $said"
+          if ($said -ne 'drop True, encrypt True') { throw "A part is missing from the finished program." }
+          $entry = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'GlyphPDF'
+          if ($entry.Publisher -ne 'Atlas Endeavour Projects') { throw "Publisher: $($entry.Publisher)" }
+          if (Test-Path 'HKLM:\Software\ATLAS Projects\GlyphPDF') { throw "The key under the old name is left." }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Atlas Endeavour Projects\GlyphPDF")) { throw "The settings folder was not moved or made." }
+          if (Test-Path "$env:LOCALAPPDATA\ATLAS Projects\Glyph") { throw "The old settings folder is left." }
           foreach ($place in 'CommonPrograms','CommonDesktopDirectory') {
             $folder = [Environment]::GetFolderPath($place)
             if (-not (Test-Path "$folder\GlyphPDF.lnk")) { throw "No GlyphPDF shortcut in $folder." }

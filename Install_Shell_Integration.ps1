@@ -1,6 +1,6 @@
 param([switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
-$progId = 'ATLASProjects.GlyphPDF'
+$progId = 'AtlasEndeavour.GlyphPDF'
 $classes = 'HKCU:\Software\Classes'
 $exe = Join-Path $PSScriptRoot 'dist\GlyphPDF.exe'
 $prog = Join-Path $classes $progId

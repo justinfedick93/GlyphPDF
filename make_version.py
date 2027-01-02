@@ -9,7 +9,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, 'app.py'), encoding='utf-8') as handle:
     version = re.search(r"^VERSION = '([^']+)'", handle.read(), re.M).group(1)
 numbers = tuple(([int(n) for n in re.findall(r'\d+', version)] + [0, 0, 0, 0])[:4])
-strings = [('CompanyName', 'ATLAS Projects'), ('FileDescription', 'GlyphPDF'), ('FileVersion', version),
+strings = [('CompanyName', 'Atlas Endeavour Projects'), ('FileDescription', 'GlyphPDF'), ('FileVersion', version),
            ('InternalName', 'GlyphPDF'), ('OriginalFilename', 'GlyphPDF.exe'), ('ProductName', 'GlyphPDF'),
            ('ProductVersion', version)]
 text = """VSVersionInfo(

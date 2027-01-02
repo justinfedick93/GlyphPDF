@@ -104,14 +104,18 @@ class Actions:
         path = os.path.abspath(path)
         self.app.settings['recent'] = [path] + [p for p in self.app.settings.get('recent') or [] if p != path][:14]
         self.app.settings['last_dir'] = os.path.dirname(path)
+        self.app.write_settings()
 
-    def fill_recent(self):
-        self.recent.delete(0, 'end')
-        there = [p for p in self.app.settings.get('recent') or [] if os.path.isfile(p)]
-        for p in there:
-            self.recent.add_command(label='%s     %s' % (os.path.basename(p), os.path.dirname(p)), command=lambda v=p: self.app.open_pdf(v))
-        if not there:
-            self.recent.add_command(label='Nothing yet', state='disabled')
+    def open_pictures(self, paths):
+        """Pictures as the pages of a new document."""
+        import pagework
+        got = []
+        if self.attempt(lambda: got.append(pagework.from_pictures(paths))):
+            self.app.set_view('doc')
+            tab = self.new_tab(docfile.Document(self.unused_name(os.path.splitext(os.path.basename(paths[0]))[0]), blank=got[0]), None)
+            self.tabs.append(tab)
+            self.show(tab)
+            self.status('A new document with %s. Save it to keep it.' % many(len(paths), 'picture'))
 
     def show(self, tab):
         self.stop_editor()
@@ -123,6 +127,7 @@ class Actions:
         self.find_text.set(tab.find if tab else '')
         self.fill_results()
         self.draw_strip()
+        self.app.show_start()
         self.root.update_idletasks()
         self.refit()
         self.refresh()
@@ -146,6 +151,7 @@ class Actions:
             lab.pack(side='left')
             lab.bind('<Button-1>', lambda e, v=t: self.tab is not v and self.show(v))
             lab.bind('<Button-2>', lambda e, v=t: self.close_tab(v))
+            lab.bind('<Button-3>', lambda e, v=t: v.d.untitled or self.app.tab_menu(e, v.d.path, lambda: self.close_tab(v)))
             x = tk.Label(f, text='✕', bg=bg, fg=k.MUTED, font=(k.FONT, 8), padx=8, cursor='hand2')
             x.pack(side='left')
             x.bind('<Button-1>', lambda e, v=t: self.close_tab(v))

@@ -32,6 +32,7 @@ import interchange
 import instance
 import library
 import listbuild
+import measures
 import pdfdoc
 import pdfsave
 import schema as sch
@@ -42,7 +43,7 @@ import tour
 import updater
 
 APP = 'GlyphPDF'
-VERSION = '1.15.0'
+VERSION = '1.16.0'
 # Light theme. BG is the dialog / window surface; the map sits on CANVAS.
 BG = '#f7f8f9'
 CANVAS = '#dde1e6'
@@ -163,6 +164,13 @@ def point_in_polygon(px, py, pts):
 # ==========================================================================
 # Dialogs
 # ==========================================================================
+SIZE = '{size}'             # in a markup's own map label: its length or area, worked out as it is shown
+RULERS = {'line': sch.layer('Measured Distance', 'line', 'MEASURED_DISTANCE', '#e8590c', 1.2, fields=[sch.field('NAME', label='Name')]),
+          'polygon': sch.layer('Measured Area', 'polygon', 'MEASURED_AREA', '#e8590c', 1.2, fields=[sch.field('NAME', label='Name')])}
+for _ruler in RULERS.values():
+    _ruler['group'] = 'Measurements'
+
+
 class Dialog(tk.Toplevel):
     """Modal dark dialog. Subclasses fill self.body and set self.result."""
 
@@ -1830,6 +1838,7 @@ class Glyph:
         self.mode = 'pan'
         self.layer_id = None
         self.draft = None           # list of page points while drawing
+        self.ruler, self.ruled = 'line', None       # what Measure draws, and the finished measurement: its page points
         self.press = None
         self.pan_from = None
         self.selected = None
@@ -2076,6 +2085,8 @@ class Glyph:
         self.this_map_btn = rbtn(g, 'thismap', 'This Map Only', self.toggle_this_map)
         g = group(t, 'Inquiry')
         self.text_btn = rbtn(g, 'text', 'Copy Text', lambda: self.set_mode('text'))
+        self.ruler_btns = {'line': rbtn(g, 'ruler', 'Distance', lambda: self.start_measure('line')),
+                           'polygon': rbtn(g, 'area', 'Area', lambda: self.start_measure('polygon'))}
         g = group(t, 'Map')
         rbtn(g, 'gear', 'Map Settings', self.edit_block)
 
@@ -2095,6 +2106,7 @@ class Glyph:
         g = group(t, 'Options')
         self.snap_btn = rbtn(g, 'snap', 'Snapping', self.toggle_snap)
         rbtn(g, 'pin', 'Pin To Map', self.toggle_map_only)
+        rbtn(g, 'ruler', 'Show Size', self.toggle_size)
 
         t = add_tab('Share')
         g = group(t, 'Export')
@@ -2200,6 +2212,16 @@ class Glyph:
             b.pack(side='left', padx=(4, 0))
             if text != 'Done':
                 self.pick_needs.append(b)
+        self.ruler_bar = tk.Frame(self.canvas, bg=PANEL, highlightthickness=1, highlightbackground=ACCENT, padx=10, pady=6)
+        self.ruler_label = tk.Label(self.ruler_bar, bg=PANEL, fg=TEXT, font=semi(10), anchor='w', justify='left')
+        self.ruler_label.pack(side='left', padx=(0, 8))
+        self.ruler_needs = []
+        for text, command in (('Save', self.save_measure), ('Save As…', self.save_measure_as), ('Copy', self.copy_measure),
+                              ('Clear', self.clear_measure), ('Done', lambda: self.set_mode('pan'))):
+            b = make_button(self.ruler_bar, text, command, text == 'Save', padx=10, pady=4)
+            b.pack(side='left', padx=(4, 0))
+            if text != 'Done':
+                self.ruler_needs.append(b)
         self.canvas.pack(side='left', fill='both', expand=True)
         c = self.canvas
         c.bind('<Configure>', self.on_resize)
@@ -2447,6 +2469,9 @@ class Glyph:
             row('Map label')
             self.attr_vars['__label'] = tk.StringVar(value=f['attrs'][importer.LABEL])
             entry(self.attr_vars['__label'])
+            if SIZE in f['attrs'][importer.LABEL]:
+                tk.Label(b, text='%s becomes its length or area. Add words around it if you like.' % SIZE, bg=PANEL2, fg=MUTED, font=(FONT, 8),
+                         anchor='w', justify='left', wraplength=270, padx=12).pack(fill='x')
         details = bool(self.settings.get('pane_details'))
         if not lyr['fields'] and '__label' not in self.attr_vars and not details:
             tk.Label(b, text='Nothing to fill in for this feature.', bg=PANEL2, fg=MUTED, font=(FONT, 9),
@@ -2495,10 +2520,10 @@ class Glyph:
             elif geom == 'point':
                 lines.append('E {:,.1f}   N {:,.1f}'.format(*utm[0]))
             elif geom == 'line':
-                lines += ['Length  {:,.1f} m'.format(export.line_length(utm)), '%d vertices' % len(utm)]
+                lines += ['Length  ' + self.size_words(export.line_length(utm)), '%d vertices' % len(utm)]
             else:
-                lines += ['Area  {:,.3f} ha'.format(abs(export.ring_area([list(u) for u in utm])) / 10000),
-                          'Perimeter  {:,.1f} m'.format(export.line_length(utm + [utm[0]])), '%d vertices' % len(utm)]
+                lines += ['Area  ' + self.size_words(None, abs(export.ring_area([list(u) for u in utm])) / 10000),
+                          'Perimeter  ' + self.size_words(export.line_length(utm + [utm[0]])), '%d vertices' % len(utm)]
             lines.append('NAD83 UTM zone %sN' % self.effective_zone())
         else:
             lines.append('Not georeferenced')
@@ -2669,6 +2694,8 @@ class Glyph:
                         }.get(geom, '')
                 if lyr:
                     text = '%s  —  %s' % (lyr['name'].upper(), text)
+            elif self.mode == 'measure':
+                text = 'Click to measure.   Double-click, Enter or right-click to finish.   Backspace removes the last point.   Esc when done.'
             elif self.mode == 'text':
                 text = 'Drag a box around text on the PDF to copy it to the clipboard.'
             elif self.mode == 'pick':
@@ -2949,7 +2976,7 @@ class Glyph:
         """Pull every markup that falls on this page out of the library, into page coordinates."""
         self.features, self.view_sig, self.view_pts = [], {}, {}
         self.undo_stack, self.redo_stack = [], []
-        self.selected = self.draft = None
+        self.selected = self.draft = self.ruled = None
         if self.mode == 'pick':
             self.root.after_idle(self.pick_changed)     # forget picks that are not on this page
         if not self.doc:
@@ -3726,7 +3753,7 @@ class Glyph:
             notes.append('%d markup(s) on maps with no georeferencing were left out.' % loose)
         try:
             kmz = os.path.join(os.path.dirname(zip_path), '.%s.kmz.tmp' % name)
-            interchange.write_kmz(kmz, name, self.schema['layers'], feats, self.label_for)
+            interchange.write_kmz(kmz, name, self.schema['layers'], feats, self.label_abroad)
             summary, total, skipped = export.export_zip(
                 zip_path, name, self.package(ids, name).to_text(), self.schema, feats,
                 lambda page, lon, lat: tm.fwd(lon, lat), zone, self.pvals, self.block, notes,
@@ -3760,7 +3787,7 @@ class Glyph:
         if not path:
             return
         try:
-            n = interchange.write_kmz(path, name, self.schema['layers'], feats, self.label_for)
+            n = interchange.write_kmz(path, name, self.schema['layers'], feats, self.label_abroad)
         except Exception as exc:
             messagebox.showerror(APP, 'Could not create the KMZ.\n\n%s' % exc, parent=self.root)
             return
@@ -3871,13 +3898,17 @@ class Glyph:
     # ------------------------------------------------------------- updates
     def update_url(self):
         url = (self.settings.get('update_url') or '').strip()
-        if not url:
-            try:
-                with open(resource('config.json'), 'r', encoding='utf-8') as handle:
-                    url = str(json.load(handle).get('update_url') or '').strip()
-            except (OSError, ValueError):
-                url = ''
-        return url
+        return url if url and url != self.FIRST_URL else self.built_in_url()       # an address saved without being changed follows the program's own
+
+    FIRST_URL = 'https://github.com/justinfedick93/GlyphPDF/releases/latest/download/latest.json'
+
+    @staticmethod
+    def built_in_url():
+        try:
+            with open(resource('config.json'), 'r', encoding='utf-8') as handle:
+                return str(json.load(handle).get('update_url') or '').strip()
+        except (OSError, ValueError):
+            return ''
 
     def preferences(self):
         """Settings for this computer: how much the Attributes pane shows, snapping, updates."""
@@ -3900,6 +3931,18 @@ class Glyph:
               'On: also block, CP and licence per markup, "this map only", measurements and its source PDF.')
         dlg.label(b, 'Drawing', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
         check(snap, 'Snap to existing vertices', 'New points jump onto a nearby corner of another markup.')
+        dlg.label(b, 'Units', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
+        row = tk.Frame(b, bg=BG)
+        row.pack(anchor='w')
+        units = []
+        for text, table, now in zip(('Lengths', 'Areas'), (measures.LENGTHS, measures.AREAS), measures.chosen(self.settings)):
+            units.append(tk.StringVar(value=table[now][0]))
+            dlg.label(row, text).pack(side='left', padx=(0, 8))
+            ttk.Combobox(row, textvariable=units[-1], values=[v[0] for v in table.values()], state='readonly', width=17,
+                         font=(FONT, 10)).pack(side='left', padx=(0, 18))
+        dlg.label(b, 'For measuring and for sizes shown on the map. Exports stay in metres and hectares.\n'
+                  'Measurements already in a document keep their units until they are changed.',
+                  fg=MUTED, font=(FONT, 9), justify='left').pack(anchor='w', pady=(4, 10))
         dlg.label(b, 'Updates', fg=TEXT, font=semi(11)).pack(anchor='w', pady=(4, 6))
         check(auto, 'Update automatically',
               'On: new versions download in the background and install when you close GlyphPDF.\n'
@@ -3917,9 +3960,12 @@ class Glyph:
             self.settings['pane_details'] = bool(full.get())
             self.settings['snap'] = bool(snap.get())
             self.settings['auto_update'] = bool(auto.get())
+            self.settings['length_unit'] = next(k for k, v in measures.LENGTHS.items() if v[0] == units[0].get())
+            self.settings['area_unit'] = next(k for k, v in measures.AREAS.items() if v[0] == units[1].get())
+            self.settings.pop('units', None)
             self.settings['update_every'] = next(k for k, v in self.EVERY_NAMES.items() if v == every.get())
             self.settings.pop('check_updates', None)        # replaced by the two settings above
-            self.settings['update_url'] = url.get().strip()
+            self.settings['update_url'] = '' if url.get().strip() == self.built_in_url() else url.get().strip()
             self.write_settings()
             self.snap_on.set(bool(snap.get()))
             self.snap_btn.config(bg=BTN_ON if self.snap_on.get() else PANEL)
@@ -3930,6 +3976,8 @@ class Glyph:
         if dlg.run():
             self.apply_attr_pane()
             self.refresh_attr_pane(force=True)
+            self.redraw()
+            self.show_measure()
 
     EVERY_NAMES = {'launch': 'Every time I launch', 'hour': 'Every hour', 'day': 'Every day', 'week': 'Every week',
                    'never': 'Never'}
@@ -4596,11 +4644,35 @@ class Glyph:
             out += [sx, sy]
         return out
 
+    def size_words(self, metres, hectares=None):
+        by = measures.chosen(self.settings)
+        return measures.length(metres, by[0]) if hectares is None else measures.area(hectares, by[1])
+
+    def size_of(self, f, lyr):
+        """The length of a line or the area of a polygon, in words; '' when the map is not georeferenced."""
+        if lyr['geometry'] not in ('line', 'polygon'):
+            return ''
+        closed = lyr['geometry'] == 'polygon'
+        m = self.measure(f['pts'], closed, f['page'])
+        return '' if not m else self.size_words(None, m[1]) if closed else self.size_words(m[0])
+
+    def label_abroad(self, f, lyr):
+        """label_for, for a markup whose points are already longitude and latitude, as in a KMZ."""
+        own = str(f['attrs'].get(importer.LABEL, ''))
+        if SIZE not in own:
+            return self.label_for(f, lyr)
+        zone = geo.utm_zone_for(f['pts'][0][0])
+        utm = [geo.utm(zone).fwd(*p) for p in f['pts']]
+        size = '' if lyr['geometry'] not in ('line', 'polygon') else self.size_words(export.line_length(utm)) if lyr['geometry'] == 'line' else \
+            self.size_words(None, abs(export.ring_area([list(p) for p in utm])) / 10000)
+        return own[:60].replace(SIZE, size).strip()
+
     def label_for(self, f, lyr):
         """Map label: the slope value on slope arrows, the first text field (e.g. FC number) on points."""
         geom = lyr['geometry']
         if importer.LABEL in f['attrs']:
-            return symbols.OwnLabel(str(f['attrs'][importer.LABEL]).strip()[:60])
+            own = str(f['attrs'][importer.LABEL]).strip()[:60]
+            return symbols.OwnLabel(own.replace(SIZE, self.size_of(f, lyr)).strip() if SIZE in own else own)
         if geom not in ('slope', 'point'):
             return ''
         for fld in lyr['fields']:
@@ -4695,11 +4767,14 @@ class Glyph:
             c.create_line(x, y - 9, x, y + 9, fill='#ff2d95', width=2, tags='feat')
             self.text(x + 8, y - 8, 'CP%d' % i, 'sw', 'feat')
         self.draw_draft()
+        if self.mode == 'measure' and not fast:
+            self.show_ruler()
 
     def draw_draft(self):
         c = self.canvas
         c.delete('draft')
-        lyr = self.layer()
+        self.draw_ruled()
+        lyr = self.pen()
         if not self.draft or not lyr:
             return
         mp = self.snap(*self.mouse)
@@ -4717,6 +4792,173 @@ class Glyph:
             self.draw_feature(fake, lyr, 'draft')
         for x, y in (self.p2s(*p) for p in self.draft):
             c.create_rectangle(x - 3, y - 3, x + 3, y + 3, fill='white', outline=lyr['color'], tags='draft')
+        if geom in ('line', 'polygon'):
+            self.draw_sizes(pts, geom == 'polygon', True)
+
+    def draw_sizes(self, pts, closed, drawing):
+        """Lengths along each side of a shape and, while it is drawn, its totals beside the mouse."""
+        utm = [self.to_utm(self.page_index, x, y) for x, y in pts]
+        if any(u is None for u in utm):
+            return
+        xy = [self.p2s(*p) for p in pts]
+        sides = list(zip(xy, xy[1:], utm, utm[1:]))
+        if closed and len(pts) > 2:
+            sides.append((xy[-1], xy[0], utm[-1], utm[0]))
+        many = len(pts) > 2
+        for a, b, ua, ub in sides if many and len(sides) <= 60 else []:
+            text = self.size_words(export.line_length([ua, ub]))
+            if math.hypot(b[0] - a[0], b[1] - a[1]) > 9 * len(text):           # only where there is room for it
+                self.text((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 9, text, 'center', 'draft')
+        if not drawing:
+            return
+        lines = [(t, n == 0) for n, t in enumerate(self.totals(pts, closed))]
+        if len(utm) > 1 and utm[-1] != utm[-2]:
+            way = measures.bearing(utm[-2], utm[-1])
+            lines.append(('This side %s   %s' % (self.size_words(export.line_length(utm[-2:])), way) if many else 'Bearing ' + way, False))
+        if not lines:
+            return
+        c, (x, y) = self.canvas, self.mouse
+        ids, top = [], y + 18
+        for text, big in lines:
+            ids.append(c.create_text(x + 26, top, text=text, anchor='nw', fill='#101010', font=semi(12) if big else (FONT, 9), tags='draft'))
+            top = c.bbox(ids[-1])[3] + 1
+        x0, y0, x1, y1 = c.bbox(*ids)
+        dx = min(0, c.winfo_width() - 8 - x1 - 8) and -(x1 - x + 18)        # near the edge it goes to the other side of the mouse
+        dy = min(0, c.winfo_height() - 8 - y1 - 6) and -(y1 - y + 14)
+        box = c.create_rectangle(x0 - 8, y0 - 5, x1 + 8, y1 + 5, fill='#ffffff', outline=ACCENT, tags='draft')
+        c.tag_lower(box, ids[0])
+        for i in ids + [box]:
+            c.move(i, dx, dy)
+
+    def totals(self, pts, closed):
+        """What a shape measures, most important first; [] when there is nothing to say."""
+        m = self.measure(pts, closed)
+        if not m:
+            return []
+        if closed and len(pts) > 2:
+            return [self.size_words(None, m[1]), 'Perimeter ' + self.size_words(m[0])]
+        return [self.size_words(m[0] / 2 if closed else m[0])]          # two corners: there and back is one side
+
+    # ------------------------------------------------------------ measuring
+    def pen(self):
+        """The type being drawn: the one picked in the list, or the measuring line."""
+        return dict(RULERS[self.ruler]) if self.mode == 'measure' else self.layer()
+
+    def start_measure(self, what):
+        if not self.doc:
+            return
+        if not self.page_georefs():
+            messagebox.showinfo(APP, 'This page is not georeferenced, so it has no real size to measure.\n\nAdd control points under Setup > Georeferencing first, or measure it in the '
+                                     'Document view with a scale.', parent=self.root)
+            return
+        self.set_mode('measure')
+        self.ruler = what
+        for k, b in self.ruler_btns.items():
+            b.config(bg=BTN_ON if k == what else PANEL)
+        self.show_ruler()
+
+    def show_ruler(self):
+        """The bar at the top of the map while measuring."""
+        if self.mode != 'measure':
+            self.ruler_bar.place_forget()
+            return
+        said = self.totals(self.ruled, self.ruler == 'polygon') if self.ruled else []
+        self.ruler_label.config(text='     '.join(said) or {'line': 'Click along the distance. Double-click to finish.',
+                                                            'polygon': 'Click each corner. Double-click to finish.'}[self.ruler])
+        for b in self.ruler_needs:
+            b.pack_forget()
+        if self.ruled:
+            last = self.ruler_label
+            for b in self.ruler_needs:
+                b.pack(side='left', padx=(4, 0), after=last)
+                last = b
+        self.ruler_bar.place(relx=0.5, y=12, anchor='n')
+
+    def draw_ruled(self):
+        if self.ruled and self.mode == 'measure':
+            lyr = RULERS[self.ruler]
+            self.draw_feature({'pts': self.ruled, 'attrs': {}}, lyr, 'draft')
+            for x, y in (self.p2s(*p) for p in self.ruled):
+                self.canvas.create_rectangle(x - 3, y - 3, x + 3, y + 3, fill='white', outline=lyr['color'], tags='draft')
+            self.draw_sizes(self.ruled, self.ruler == 'polygon', False)
+
+    def clear_measure(self):
+        self.ruled = self.draft = None
+        self.redraw()
+        self.show_ruler()
+        self.set_status()
+
+    def copy_measure(self):
+        if self.ruled:
+            self.root.clipboard_clear()
+            self.root.clipboard_append('\n'.join(self.totals(self.ruled, self.ruler == 'polygon')))
+            self.set_status('Copied.')
+
+    def save_measure(self):
+        """Keep the measurement as a markup that always shows its own size."""
+        if not self.ruled:
+            return
+        want = RULERS[self.ruler]
+        lyr = next((l for l in self.schema['layers'] if l['name'] == want['name'] and l['geometry'] == want['geometry']), None)
+        if not lyr:
+            new = copy.deepcopy(self.schema)
+            new['layers'].insert(0, dict(copy.deepcopy(want), id=sch.new_id()))
+            self.schema = sch.normalise(new)
+            self.refresh_palette()
+            lyr = self.schema['layers'][0]
+        self.keep_measure(lyr, SIZE)
+
+    def save_measure_as(self):
+        """Keep the shape as one of the feature types in the list."""
+        types = [l for l in self.schema['layers'] if l['geometry'] == self.ruler and l['name'] != RULERS[self.ruler]['name']]
+        if not self.ruled:
+            return
+        if not types:
+            messagebox.showinfo(APP, 'The feature list has no %s types. Use Save instead.' % self.ruler, parent=self.root)
+            return
+        m = tk.Menu(self.root, tearoff=0)
+        groups = {}
+        for l in types:
+            groups.setdefault(sch.group_of(l) or 'Other', []).append(l)
+        for name, members in groups.items():
+            into = tk.Menu(m, tearoff=0) if len(groups) > 1 else m
+            for l in members:
+                into.add_command(label=l['name'], command=lambda l=l: self.keep_measure(l))
+            if into is not m:
+                m.add_cascade(label=name, menu=into)
+        b = self.ruler_needs[1]
+        m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+
+    def keep_measure(self, lyr, label=None):
+        pts, self.ruled = self.ruled, None
+        self.add_feature(lyr, pts)
+        new = self.features[-1]
+        if label:
+            new['attrs'][importer.LABEL] = label
+        self.set_mode('select')
+        self.selected = new['id']
+        self.redraw()
+        self.set_status('Saved as %s. Drag its corners to change it; Ctrl+Z takes it back.' % lyr['name'])
+
+    def toggle_size(self):
+        """Show the length or area of the selected markup on the map, or stop showing it."""
+        f = self.pane_feature()
+        lyr = self.layer(f['layer']) if f else None
+        if not lyr or lyr['geometry'] not in ('line', 'polygon'):
+            self.set_status('Select a line or an area first, then press Show Size.')
+            return
+        self.apply_attr_pane()
+        self.checkpoint()
+        own = str(f['attrs'].get(importer.LABEL, ''))
+        on = SIZE not in own
+        own = (own + ' ' + SIZE).strip() if on else ' '.join(own.replace(SIZE, '').split())
+        if own:
+            f['attrs'][importer.LABEL] = own
+        else:
+            f['attrs'].pop(importer.LABEL, None)
+        self.attr_for = None
+        self.redraw()
+        self.set_status('Its size now shows on the map.' if on else 'Its size no longer shows on the map.')
 
     # ------------------------------------------------------------ geometry
     def snap(self, sx, sy, skip=None):
@@ -4774,9 +5016,9 @@ class Glyph:
             best = min(inside, key=lambda t: t[0])[1]
         return best
 
-    def measure(self, pts, closed=False):
+    def measure(self, pts, closed=False, page=None):
         """Length (m) and area (ha) of page points, or None when not georeferenced."""
-        utm = [self.to_utm(self.page_index, x, y) for x, y in pts]
+        utm = [self.to_utm(self.page_index if page is None else page, x, y) for x, y in pts]
         if any(p is None for p in utm) or len(utm) < 2:
             return None
         length = export.line_length(utm + ([utm[0]] if closed else []))
@@ -4825,10 +5067,16 @@ class Glyph:
 
     # --------------------------------------------------------------- modes
     def set_mode(self, mode):
+        if self.mode == 'measure':
+            self.draft = self.ruled = None
         if mode != 'draw' and self.draft:
             self.finish_draft()
         self.mode = mode
         self.draft = None if mode != 'draw' else self.draft
+        if mode != 'measure':
+            for b in self.ruler_btns.values():
+                b.config(bg=PANEL)
+        self.show_ruler()
         self.pan_btn.config(bg=BTN_ON if mode == 'pan' else PANEL)
         self.select_btn.config(bg=BTN_ON if mode == 'select' else PANEL)
         self.text_btn.config(bg=BTN_ON if mode == 'text' else PANEL)
@@ -4877,7 +5125,7 @@ class Glyph:
         self.redraw()
 
     def finish_draft(self, extra=None):
-        lyr = self.layer()
+        lyr = self.pen()
         if not self.draft or not lyr:
             self.draft = None
             return
@@ -4890,7 +5138,12 @@ class Glyph:
                 clean.append(p)
         need = {'line': 2, 'polygon': 3, 'slope': 2}.get(lyr['geometry'], 1)
         self.draft = None
-        if len(clean) >= need:
+        if self.mode == 'measure':
+            self.ruled = [[float(x), float(y)] for x, y in clean] if len(clean) >= need else None
+            self.redraw()
+            self.show_ruler()
+            self.set_status()
+        elif len(clean) >= need:
             if lyr['geometry'] == 'slope':
                 # the drawn line only gives the spot and the direction; the arrow itself is a fixed size
                 clean = sch.slope_points(sch.slope_anchor(clean[:2], lyr),
@@ -4969,9 +5222,12 @@ class Glyph:
             if hit:
                 self.move_from = [e.x, e.y, [list(p) for p in hit['pts']], False]
             return
-        lyr = self.layer()
-        if self.mode != 'draw' or not lyr:
+        lyr = self.pen()
+        if self.mode not in ('draw', 'measure') or not lyr:
             return
+        if self.mode == 'measure' and self.ruled:         # a click starts the next one
+            self.ruled = None
+            self.show_ruler()
         p = list(self.snap(e.x, e.y))
         geom = lyr['geometry']
         if geom == 'point':
@@ -5095,8 +5351,10 @@ class Glyph:
         lyr = self.layer()
         if self.mode == 'draw' and lyr and lyr['geometry'] in ('point', 'slope'):
             self.on_press(e)     # two quick clicks are two clicks, not a "finish"
-        elif self.mode == 'draw' and self.draft and lyr:
+        elif self.mode in ('draw', 'measure') and self.draft:
             self.finish_draft()
+        elif self.mode == 'measure':
+            pass
         elif self.mode == 'pick':
             pass                 # the first click already chose it
         elif self.mode != 'select':
@@ -5105,8 +5363,8 @@ class Glyph:
             self.edit_selected()
 
     def on_right(self, e):
-        if self.mode == 'draw' and self.draft:
-            lyr = self.layer()
+        if self.mode in ('draw', 'measure') and self.draft:
+            lyr = self.pen()
             if lyr and lyr['geometry'] in ('line', 'polygon'):
                 self.finish_draft()
             else:
@@ -5146,31 +5404,31 @@ class Glyph:
             self.coords.config(text='not georeferenced  ')
 
     def show_measure(self):
-        lyr = self.layer()
+        if self.mode == 'measure' and not self.draft:
+            self.show_ruler()
+        lyr = self.pen()
         if not lyr or not self.draft or lyr['geometry'] not in ('line', 'polygon'):
             return
         pts = self.draft + [list(self.s2p(*self.mouse))]
-        m = self.measure(pts, closed=lyr['geometry'] == 'polygon')
-        if m:
-            if lyr['geometry'] == 'polygon':
-                self.set_status('%s  —  %.2f ha   perimeter %.0f m   (double-click or Enter to close)'
-                                % (lyr['name'].upper(), m[1], m[0]))
-            else:
-                self.set_status('%s  —  %.1f m   (double-click or Enter to finish)' % (lyr['name'].upper(), m[0]))
+        said = self.totals(pts, lyr['geometry'] == 'polygon')
+        if said:
+            self.set_status('%s  —  %s   (double-click or Enter to finish)' % (lyr['name'].upper(), '   '.join(said)))
 
     def on_escape(self):
         if self.draft:
             self.draft = None
             self.redraw()
             self.set_status()
-        elif self.mode in ('draw', 'gcp', 'pick'):
+        elif self.mode == 'measure' and self.ruled:
+            self.clear_measure()
+        elif self.mode in ('draw', 'gcp', 'pick', 'measure'):
             self.set_mode('pan')
         elif self.selected:
             self.selected = None
             self.redraw()
 
     def on_enter(self):
-        if self.mode == 'draw' and self.draft:
+        if self.mode in ('draw', 'measure') and self.draft:
             self.finish_draft()
             self.set_status()
         elif self.mode == 'select':

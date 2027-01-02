@@ -147,6 +147,15 @@ Sort above the list orders it A to Z, by points, lines and areas, or most used f
 a type or group up or down. Block and reserves stay at the bottom unless you move them. The order is also the
 drawing order: among points, lines and areas alike, what is higher in the list is on top.
 
+MEASURING ON THE MAP
+Distance and Area on the Map tab. The total, each side and its bearing show while you click;
+the same sizes show while drawing any line or area markup. When done, Save keeps it as a
+Measured Distance or Measured Area whose label follows its shape, and Save As makes it any
+type in the list, for example a road. Show Size on the Edit tab puts the size on any other
+line or area. Lengths are in metres and areas in hectares unless Setup > Preferences says
+otherwise; exports always use metres and hectares. Distances are along the map grid and flat:
+slopes are not added.
+
 THE DOCUMENT VIEW
 - Read: tabs, continuous scrolling, thumbnails, bookmarks, search, links, full screen.
 - Comment: highlight, underline, strikeout, notes, text boxes, pen, shapes, stamps,

@@ -16,6 +16,7 @@ import test_pagework
 import test_viewer
 
 import docmore
+import measures
 import pagework
 
 paper = test_document.paper
@@ -53,7 +54,7 @@ class Tools(Base):
         self.double(172, 200)
         m = self.marks()[-1]
         self.assertEqual((m['kind'], m['label'], len(m['pts'])), ('polyline', '25 mm', 2))      # no scale: as it is on paper
-        v.k.ScaleDialog.run = lambda s, focus=None: {'how': 'n', 'n': 5000, 'units': 'metres'}
+        v.k.ScaleDialog.run = lambda s, focus=None: {'how': 'n', 'n': 5000}
         v.ask_scale()
         self.assertEqual(self.marks()[-1]['label'], '127 m')
         v.measure_tool('area')
@@ -68,7 +69,8 @@ class Tools(Base):
         self.drag((172, 200), (200, 200), (244, 200))           # pull the end of the line: it measures itself again
         line = next(x for x in self.marks() if x['id'] == m['id'])
         self.assertEqual((line['label'], line['text']), ('254 m', '254 m'))
-        v.k.ScaleDialog.run = lambda s, focus=None: {'how': 'line', 'n': None, 'units': 'feet'}
+        v.k.ScaleDialog.run = lambda s, focus=None: {'how': 'line', 'n': None}
+        self.app.settings.update(length_unit='ft', area_unit='ft2')
         v.k.LengthDialog.run = lambda s, focus=None: 72 * 0.3048
         v.ask_scale()
         self.click(300, 100)
@@ -81,7 +83,8 @@ class Tools(Base):
         v.close_tab()
         self.app.open_pdf(path)
         self.assertEqual({x['label'] for x in self.marks()}, {'144 ft', '5,184 sq ft'})
-        self.app.settings.pop('units')
+        for k in ('length_unit', 'area_unit'):
+            self.app.settings.pop(k)
 
     def test_measure_the_ground(self):
         path, v = maps.geopdf(self.path('map.pdf')), self.v
@@ -91,7 +94,7 @@ class Tools(Base):
         g = v.ground(v.tab.d.pages[0])[0]
         cx, cy = (g.bbox[0] + g.bbox[2]) / 2, (g.bbox[1] + g.bbox[3]) / 2
         said = v.measured(0, [[cx, cy], [cx + 100, cy]], 'distance')
-        self.assertEqual(said, docmore.shown(100 * g.metres_per_point(), None, 'metres'))
+        self.assertEqual(said, measures.length(100 * g.metres_per_point()))
 
     def test_shapes_and_callout(self):
         path, v = paper(self.path('shapes.pdf')), self.v

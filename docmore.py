@@ -17,6 +17,7 @@ import annots
 import docfile
 import export
 import geo
+import measures
 import pagedit
 import pagework
 import pdfdoc
@@ -32,29 +33,6 @@ HINTS = {'distance': 'Click along what you want to measure. Double-click or pres
          'redact': 'Drag over what has to go, or click a word. Nothing is removed until you press Apply.   Esc when done.',
          'snap': 'Drag around the part to copy as a picture.'}
 NIGHT = (-0.574, 1.43, 0.144, 0, 0.426, 0.43, 0.144, 0, 0.426, 1.43, -0.856, 0)        # turns colours round, so that inverting keeps their hue
-FOOT = 0.3048
-
-
-def shown(metres, hectares, units):
-    """A measurement in words."""
-    def number(v):
-        return '{:,.{}f}'.format(v, 2 if v < 10 else 1 if v < 100 else 0)
-    if hectares is not None:
-        m2 = hectares * 10000
-        if units == 'feet':
-            acres = m2 / 4046.8564224
-            return number(acres) + ' ac' if acres >= 0.25 else number(m2 / FOOT ** 2) + ' sq ft'
-        return '{:,.2f} ha'.format(hectares) if hectares >= 0.1 else number(m2) + ' m²'
-    if units == 'feet':
-        return number(metres / FOOT) + ' ft' if metres < 1609.344 else '{:,.2f} mi'.format(metres / 1609.344)
-    return '{:,.2f} km'.format(metres / 1000) if metres >= 1000 else number(metres) + ' m'
-
-
-def on_paper(points, area, units):
-    """The same for a page without a scale: its size on the sheet."""
-    if area is not None:
-        return '%.2f sq in' % (area / 5184) if units == 'feet' else '%.1f cm²' % (area * (2.54 / 72) ** 2)
-    return '%.2f in' % (points / 72) if units == 'feet' else '%.0f mm' % (points * 25.4 / 72)
 
 
 def copy_picture(img):
@@ -269,9 +247,6 @@ class More:
         return bool(had)
 
     # ------------------------------------------------------------ measuring
-    def units(self):
-        return 'feet' if self.app.settings.get('units') == 'feet' else 'metres'
-
     def measure_tool(self, mode):
         if not self.may_change():
             return
@@ -329,15 +304,16 @@ class More:
         return next((g for g in frames if g.contains(x, y)), None) or self.own_scale()
 
     def measured(self, i, pts, what):
-        how, units, area = self.scale_of(i, *pts[0]), self.units(), what == 'area'
+        how, area = self.scale_of(i, *pts[0]), what == 'area'
         if isinstance(how, geo.Georef):
             zone = how.default_zone()
             pts = [how.to_utm(x, y, zone) for x, y in pts]
             how = 1.0
         length, size = export.line_length(pts), abs(export.ring_area([list(p) for p in pts])) if area else None
         if how is None:
-            return on_paper(length, size, units)
-        return shown(length * how, size * how * how / 10000 if area else None, units)
+            return measures.on_paper(length, size, self.app.settings)
+        by = measures.chosen(self.app.settings)
+        return measures.area(size * how * how / 10000, by[1]) if area else measures.length(length * how, by[0])
 
     def remeasure(self, mark, i):
         if mark.get('measure') and not self.tab.d.locked:
@@ -349,10 +325,9 @@ class More:
         if not self.tab:
             return
         i = self.current()
-        got = self.k.ScaleDialog(self.root, self.own_scale(), pagework.printed_scale(self.page_text(i)), self.units(), bool(self.ground(self.tab.d.pages[i]))).run()
+        got = self.k.ScaleDialog(self.root, self.own_scale(), pagework.printed_scale(self.page_text(i)), bool(self.ground(self.tab.d.pages[i]))).run()
         if not got:
             return
-        self.app.settings['units'] = got['units']
         if got['how'] == 'line':
             self.measure_again()
             if self.may_change():
@@ -363,7 +338,7 @@ class More:
 
     def know_length(self, i, pts):
         points = export.line_length(pts)
-        real = self.k.LengthDialog(self.root, self.units()).run() if points > 1 else None
+        real = self.k.LengthDialog(self.root, {'ft': 'feet', 'yd': 'yards', 'mi': 'miles', 'km': 'kilometres'}.get(measures.chosen(self.app.settings)[0], 'metres')).run() if points > 1 else None
         if real:
             self.keep_scale(real / points)
             self.status('Scale set: about 1:%s.' % format(round(real / points * 72 / 0.0254), ','))
@@ -651,11 +626,11 @@ def make_dialogs(k):
     class ScaleDialog(k.Dialog):
         """How big the real thing is."""
 
-        def __init__(self, parent, now, printed, units, ground):
+        def __init__(self, parent, now, printed, ground):
             super().__init__(parent, 'Scale')
             b = self.body
             n = round(now * 72 / 0.0254) if now else printed
-            self.how, self.n, self.units = tk.StringVar(value='n' if n else 'line'), tk.StringVar(value=format(n, ',') if n else ''), tk.StringVar(value=units)
+            self.how, self.n = tk.StringVar(value='n' if n else 'line'), tk.StringVar(value=format(n, ',') if n else '')
             if ground:
                 self.label(b, 'This page is georeferenced, so measurements on the map use the ground itself.\nA scale set here is for the parts outside the map.',
                            fg=k.MUTED, justify='left').grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 10))
@@ -665,9 +640,7 @@ def make_dialogs(k):
             self.box.bind('<Key>', lambda e: self.how.set('n'))
             radio(b, 'I will click on something whose length I know', self.how, 'line').grid(row=2, column=0, columnspan=2, sticky='w')
             radio(b, 'No scale, sizes on paper', self.how, 'none').grid(row=3, column=0, columnspan=2, sticky='w')
-            self.label(b, 'Show').grid(row=4, column=0, sticky='w', pady=(12, 0))
-            radio(b, 'Metres and hectares', self.units, 'metres').grid(row=5, column=0, columnspan=2, sticky='w')
-            radio(b, 'Feet and acres', self.units, 'feet').grid(row=6, column=0, columnspan=2, sticky='w')
+            self.label(b, 'Metres, feet, hectares or acres are chosen in Setup > Preferences.', fg=k.MUTED, font=(k.FONT, 9)).grid(row=4, column=0, columnspan=2, sticky='w', pady=(10, 0))
             self.ok_cancel('OK')
 
         def ok(self):
@@ -680,12 +653,12 @@ def make_dialogs(k):
                 except ValueError:
                     messagebox.showinfo(k.APP, 'Type the scale as a number, for example 5000 for 1:5,000.', parent=self)
                     return
-            self.result = {'how': self.how.get(), 'n': n, 'units': self.units.get()}
+            self.result = {'how': self.how.get(), 'n': n}
             self.destroy()
 
     class LengthDialog(k.Dialog):
         """The real length of the line just drawn: metres."""
-        IN = {'metres': 1.0, 'kilometres': 1000.0, 'centimetres': 0.01, 'millimetres': 0.001, 'feet': FOOT, 'inches': 0.0254, 'miles': 1609.344}
+        IN = {'metres': 1.0, 'kilometres': 1000.0, 'centimetres': 0.01, 'millimetres': 0.001, 'feet': 0.3048, 'yards': 0.9144, 'inches': 0.0254, 'miles': 1609.344}
 
         def __init__(self, parent, units):
             super().__init__(parent, 'Real length')

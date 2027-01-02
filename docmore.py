@@ -157,7 +157,7 @@ class More:
             return True
         i, page = r['page'], self.tab.d.pages[r['page']]
         if self.mode == 'calibrate':
-            self.set_mode('select')
+            self.set_mode(self.last_tool(), passing=True)
             self.know_length(i, r['pts'])
             return True
         kind = {'distance': 'polyline', 'area': 'polygon'}.get(self.mode, self.mode)

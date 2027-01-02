@@ -191,17 +191,48 @@ class Window(unittest.TestCase):
         self.assertEqual({f['id'] for f in a.features}, drawn)
 
     def test_4_walkthrough(self):
-        self.app.start_tour()
+        a = self.app
+        a.start_tour()
         for _ in range(len(tour.STEPS) - 1):
             self.pump()
-            self.assertTrue(self.app.tour.parts)
-            name = tour.STEPS[self.app.tour.at][1]
+            name = tour.STEPS[a.tour.at][1]
             if name:
-                self.assertTrue(self.app.tour.target(name).winfo_ismapped(), name)
-            self.app.tour.go(1)
-        self.app.tour.finish()
-        self.assertIsNone(self.app.tour)
-        self.assertTrue(self.app.settings['tour_done'])
+                self.assertIsNotNone(a.tour.target(name), name)
+                self.assertTrue(a.tour.edges[0].winfo_ismapped(), name)
+            card = a.tour.card
+            self.pump(0.5)
+            self.assertIs(a.tour.card, card)                    # it stays put: a button must not vanish between press and release
+            self.assertTrue(card.winfo_ismapped())
+            button = [w for w in card.winfo_children()[-1].winfo_children() if w.winfo_class() in ('Button', 'Label') and w.cget('text') == 'Next'][0]
+            button.event_generate('<Enter>')
+            button.event_generate('<ButtonPress-1>', x=5, y=5)
+            self.pump(0.3)
+            button.event_generate('<ButtonRelease-1>', x=5, y=5)
+            self.pump()
+            self.assertIsNot(a.tour.card, card)
+        a.tour.finish()
+        self.assertIsNone(a.tour)
+        self.assertTrue(a.settings['tour_done'])
+
+    def test_4b_tour_keeps_out_of_the_way(self):
+        a = self.app
+        a.start_tour()
+        a.tour.go(1)
+        a.show_tab('Share')
+        self.pump(0.5)
+        self.assertEqual(a.tab, 'Share')                        # looking elsewhere is allowed
+        self.assertFalse(a.tour.edges[0].winfo_ismapped())
+        self.assertTrue(a.tour.card.winfo_ismapped())
+        a.set_view('doc')
+        self.pump(0.5)
+        self.assertEqual(a.tab, a.view_last['doc'] if a.view != 'doc' else a.tab)
+        self.assertFalse(a.tour.card.winfo_ismapped())
+        a.set_view('map')
+        a.show_tab('Map')
+        self.pump(0.5)
+        self.assertTrue(a.tour.card.winfo_ismapped() and a.tour.edges[0].winfo_ismapped())
+        a.tour.finish()
+        self.pump(0.3)
 
     def test_5_dialogs_open(self):
         shown = []
